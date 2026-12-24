@@ -765,10 +765,10 @@ function onlineServerUrl(): string {
 }
 function renderOnline() {
   const el = document.getElementById('online'); if (!el) return;
-  el.style.display = state === 'menu' ? '' : 'none';
-  const off = onlineCount == null;
-  el.classList.toggle('off', off);
-  el.innerHTML = '<i class="dot"></i>' + (off ? 'Pemain online: --' : `${onlineCount} pemain online`);
+  const known = onlineCount != null;
+  el.style.display = (state === 'menu' && known) ? '' : 'none';
+  el.classList.toggle('off', !known);
+  if (known) el.innerHTML = '<i class="dot"></i>' + `${onlineCount} pemain online`;
 }
 function setOnlineCount(n: any) {
   if (typeof n === 'number' && isFinite(n) && n >= 0) { onlineCount = Math.floor(n); renderOnline(); }
