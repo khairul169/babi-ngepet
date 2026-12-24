@@ -859,7 +859,7 @@ function settings() {
     button('Kembali', home);
 }
 function help() {
-    openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Peta kampung diacak prosedural setiap kali kamu mulai. Lari itu berisik. Geser layar untuk memutar kamera. Layar otomatis fullscreen saat jendela fokus atau disentuh/diklik (jika belum). Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin dan tidak bisa membawa minyak: dekati kaleng minyak di titik hijau untuk menghancurkannya (respawn lebih lama 22 detik) supaya Penjaga sulit mengisi lilin. Penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Riwayat chat teks tampil tanpa kotak di kiri bawah; tombol 💬 Chat & 🎙️ Suara ada di kanan atas. Desktop: T untuk buka chat, tahan V untuk Push-to-talk (mic WebRTC; klik 🎙️ Suara untuk toggle mute), klik layar untuk kunci mouse/kamera, Esc untuk lepas kunci/pause. Mobile: ketuk 💬 Chat / 🎙️ Suara. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
+    openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Layar otomatis fullscreen saat jendela fokus atau disentuh/diklik. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMain multiplayer (4 pemain): Tim Babi vs 2 Hunter.\n🐷 Babi: curi 5 rumah tanpa ketahuan. Diam sebentar untuk jadi bayangan; tekan F untuk dash.\n🕯️ Penjaga Lilin (tim Babi): jaga lilin tetap menyala, isi minyak & redam angin. Hanya Penjaga yang bisa menyalakan lilin.\n🔦 Hunter: sorot Babi dengan senter, pasang jebakan garam, hancurkan kaleng minyak.\n\nSetiap room main beberapa ronde; skor tertinggi menang. Chat lewat tombol 💬 atau T (desktop); suara lewat 🎙️ atau tahan V untuk bicara (desktop). Klik layar untuk kunci mouse, Esc untuk lepas/pause. Keluar di tengah seri mengakhiri seri.');
     button('Kembali', home);
 }
 function show(title, text, go) {
@@ -871,8 +871,10 @@ function show(title, text, go) {
 }
 async function start(i, run_ = true) {
     const token = ++prepSeq;
+    if (run_)
+        enterFullscreen(); // switch to fullscreen when starting/joining a level (still inside the click gesture)
     if (run_ && !IS_COARSE)
-        requestPointerLock(); // still inside the click gesture (acts immediately before first await)
+        requestPointerLock();
     prepPending = true;
     mode = 'single';
     mp = null;
@@ -1115,6 +1117,7 @@ $('pause').onclick = () => { if (state === 'mp' || state === 'mpwait')
 else
     pause(); };
 $('go').onclick = () => { if (state === 'pause') {
+    enterFullscreen();
     state = 'play';
     $('menu').hidden = true;
     document.body.classList.remove('inmenu');
@@ -2104,7 +2107,7 @@ function mpMenu(status = '') {
     state = 'menu';
     mode = 'single';
     mpClearUI();
-    openScreen('sub', 'Multiplayer', '4 pemain: Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan (tak terlihat Hunter) & dash. Penjaga Lilin satu tim dengan Babi: jaga nyala lilin di altar, teduhkan angin & isi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & menghancurkan kaleng minyak (Penjaga satu-satunya yang bisa mengambil & mengantar minyak ke altar). Peta kampung diacak prosedural di setiap ronde. Di dalam permainan tersedia chat teks + voice chat WebRTC (tombol 💬 Chat & 🎙️ Suara di kanan atas; V = mute).');
+    openScreen('sub', 'Multiplayer', '4 pemain, 2 tim seru: Tim Babi vs 2 Hunter!\n\n🐷 Babi: curi 5 rumah tanpa ketahuan—bisa jadi bayangan & dash!\n🕯️ Penjaga Lilin (tim Babi): jaga lilin tetap menyala, isi minyak & redam angin.\n🔦 Hunter: sorot Babi dengan senter, pasang jebakan garam, hancurkan kaleng minyak.\n\nPeta baru tiap ronde! Chat & voice chat di kanan atas.');
     const form = el('div', 'mpform');
     const r1 = el('label', 'mprow', 'Nama', form);
     const nameIn = document.createElement('input');
@@ -2152,6 +2155,7 @@ function mpStartFromForm(action) {
         localStorage.setItem('babi-mp-name', name);
     }
     catch (_) { }
+    enterFullscreen(); // joining/creating/queuing from a button click switches to fullscreen
     mpConnect(url, name, action, code);
 }
 function mpConnect(url, name, action, code = '') {
@@ -2325,6 +2329,7 @@ function handleMP(m) {
     }
 }
 async function startMultiplayer(msg) {
+    enterFullscreen(); // switch to fullscreen when a multiplayer round starts (retried on next click if browser needs a gesture)
     const token = ++prepSeq;
     const recvAt = performance.now();
     prepPending = true;
@@ -2865,6 +2870,7 @@ view.addEventListener('click', () => {
     if (state === 'play' || state === 'mp' || state === 'mpwait') {
         if (chatEl.classList.contains('open'))
             setChatOpen(false);
+        enterFullscreen();
         requestPointerLock();
     }
 });
