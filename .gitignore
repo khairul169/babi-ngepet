@@ -5,3 +5,7 @@ server/node_modules/
 # (pig.glb, villager.glb, house.glb, tree.glb) are committed. Rebuild with tools/build_models.py -
 # see assets/models/README.md.
 assets/models/src/
+
+# Local secrets / Cloudflare TURN credentials
+.env
+.env.local

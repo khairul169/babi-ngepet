@@ -8,8 +8,18 @@ type Box = { x: number; z: number; w: number; d: number };
 type Guard = { g: any; rig: any; cone: any; path: number[][]; i: number; wait: number; anim?: string; alert: number };
 type House = { x: number; z: number; mark: any; done: boolean };
 
-const R = new THREE.WebGLRenderer({ antialias: true });
-R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+// ---- performance tier (auto for phones/low-end devices; ?lowfx=1 or localStorage 'babi-lowfx'=1 forces it) ----
+let FORCE_LOW = false;
+try { FORCE_LOW = new URLSearchParams(location.search).get('lowfx') === '1' || localStorage.getItem('babi-lowfx') === '1'; } catch (_) {}
+const IS_COARSE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+const CORES = navigator.hardwareConcurrency || 8;
+const MEM = (navigator as any).deviceMemory || 8;
+const LOW_POWER = FORCE_LOW || IS_COARSE || CORES <= 2 || MEM <= 2;
+const VERY_LOW = FORCE_LOW || (IS_COARSE && (CORES <= 4 || MEM <= 4));
+const R = new THREE.WebGLRenderer({ antialias: !LOW_POWER });
+// High-DPI phones have 3x screens: rendering at 1.25x (or 1x on low-end) cuts fragment work massively.
+R.setPixelRatio(Math.min(devicePixelRatio, VERY_LOW ? 1 : LOW_POWER ? 1.25 : 2));
+R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap; R.shadowMap.autoUpdate = false; // throttled shadow updates (mobile perf)
 R.outputEncoding = THREE.sRGBEncoding; document.body.prepend(R.domElement);
 const FOG_COLOR = 0x0b101b;
 const scene = new THREE.Scene();
@@ -20,7 +30,7 @@ addEventListener('resize', resize); resize();
 
 const hemi = new THREE.HemisphereLight(0x3f527a, 0x0b0908, 0.44); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xa8bccb, 0.55); sun.position.set(-8, 16, 4); sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(LOW_POWER ? 1024 : 2048, LOW_POWER ? 1024 : 2048);
 Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25 });
 // Kill shadow acne on curved/skinned surfaces (diagonal banding on the pig & villagers):
 // normal bias offsets samples along the surface normal, depth bias handles grazing angles.
@@ -399,8 +409,66 @@ try { Object.assign(save, JSON.parse(localStorage.getItem(KEY) || '{}')); } catc
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch {} };
 let level = 0, peak = 0, bounds = { x: 21, z: -52 };
 
-function build(index: number, npcs = true) {
-  const data = BABI_WORLD.generate(index);
+// ---- loading / preparing overlay: masks map build + shader warm-up so round starts don't stutter ----
+const loadingEl = document.createElement('div'); loadingEl.id = 'loading';
+loadingEl.innerHTML = '<div class="ldbox"><div class="ldspin"></div><div id="ldtitle">Memuat…</div><div id="ldbar"><i id="ldfill"></i></div><div id="ldsub"></div></div>';
+document.body.appendChild(loadingEl);
+const ldTitleEl = document.getElementById('ldtitle')!, ldFillEl = document.getElementById('ldfill')!, ldSubEl = document.getElementById('ldsub')!;
+let prepSeq = 0, prepPending = false, shadowReset = true, shadowAcc = 0;
+function showLoading(title: string, sub = '', pct = 0) {
+  loadingEl.classList.add('show'); ldTitleEl.textContent = title; ldSubEl.textContent = sub;
+  ldFillEl.style.width = Math.round(Math.max(0, Math.min(100, pct))) + '%';
+}
+function hideLoading() { loadingEl.classList.remove('show'); }
+function prepYield(ms = 0): Promise<void> {
+  if (document.hidden) return Promise.resolve(); // hidden/background tabs: skip the paint wait
+  return new Promise<void>((res) => setTimeout(res, ms));
+}
+// Compile all material programs + upload textures/draw once behind the overlay so the first visible frame is smooth.
+function warmUpScene() {
+  const focus = mode === 'multi' && mpFocus ? mpFocus : pig;
+  const tx = focus.position.x, tz = focus.position.z, flat = Math.cos(camPitch), rise = Math.sin(camPitch);
+  const ox = Math.sin(camYaw) * flat, oz = Math.cos(camYaw) * flat;
+  cam.position.set(tx + ox * camDist, Math.max(0.5, 1.3 + rise * camDist), tz + oz * camDist);
+  cam.lookAt(tx, 1.3, tz);
+  try { R.compile(scene, cam); } catch (_) {}
+  R.shadowMap.needsUpdate = true;
+  R.render(scene, cam);
+}
+
+// Grass visuals are built once and shared across rounds (no texture reload / geometry re-upload each start).
+let grassTexCache: any = null, grassGeoCache: any = null, grassMatCache: any = null;
+function getGrassVisuals() {
+  if (!grassTexCache) {
+    grassTexCache = loader.load('assets/textures/grass_tuft.webp');
+    grassTexCache.encoding = THREE.sRGBEncoding;
+    grassTexCache.anisotropy = LOW_POWER ? 1 : Math.min(4, R.capabilities.getMaxAnisotropy());
+  }
+  if (!grassGeoCache) {
+    const gPos: number[] = [], gUv: number[] = [], gNrm: number[] = [], gIdx: number[] = [];
+    const addGrassQuad = (ang: number) => {
+      const c = Math.cos(ang), sn = Math.sin(ang), base = gPos.length / 3;
+      for (const corner of [[-0.5, 0, 0, 0], [0.5, 0, 1, 0], [0.5, 1, 1, 1], [-0.5, 1, 0, 1]]) {
+        gPos.push(corner[0] * c, corner[1], corner[0] * sn); gUv.push(corner[2], corner[3]);
+        gNrm.push(0, 1, 0); // up-facing normals so the cards catch the same night light as the ground
+      }
+      gIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    addGrassQuad(0); addGrassQuad(Math.PI / 2);
+    grassGeoCache = new THREE.BufferGeometry();
+    grassGeoCache.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+    grassGeoCache.setAttribute('uv', new THREE.Float32BufferAttribute(gUv, 2));
+    grassGeoCache.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
+    grassGeoCache.setIndex(gIdx);
+    grassGeoCache.userData.shared = true; // keep across world rebuilds (build() disposes non-shared geometries)
+  }
+  if (!grassMatCache) grassMatCache = new THREE.MeshLambertMaterial({ map: grassTexCache, alphaTest: 0.42, side: THREE.DoubleSide });
+  return { geo: grassGeoCache, mat: grassMatCache };
+}
+
+function build(index: number, npcs = true, seed?: number) {
+  // No seed -> fresh random map (single-player start); MP rounds pass the server's seed so all clients match.
+  const data = BABI_WORLD.generate(index, seed);
   worldData = data;
   world.traverse((o: any) => { if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) o.geometry.dispose(); }); world.clear();
   solids.length = houses.length = 0; guards = []; root = world; flickerLights.length = 0; batchRecs.length = 0;
@@ -436,30 +504,12 @@ function build(index: number, npcs = true) {
   }
   decorateWorld(data);
   flushBatches();
-  // Grass tufts: real grass sprite (assets/textures/grass_tuft.webp, built by tools/build_grass.py) on crossed
-  // alpha-tested cards, all in ONE InstancedMesh (4 tris/tuft, 1 draw call, no shadow pass -> mobile friendly).
-  const grassTex = loader.load('assets/textures/grass_tuft.webp');
-  grassTex.encoding = THREE.sRGBEncoding; grassTex.anisotropy = Math.min(4, R.capabilities.getMaxAnisotropy());
-  const gPos: number[] = [], gUv: number[] = [], gNrm: number[] = [], gIdx: number[] = [];
-  const addGrassQuad = (ang: number) => {
-    const c = Math.cos(ang), sn = Math.sin(ang), base = gPos.length / 3;
-    for (const corner of [[-0.5, 0, 0, 0], [0.5, 0, 1, 0], [0.5, 1, 1, 1], [-0.5, 1, 0, 1]]) {
-      gPos.push(corner[0] * c, corner[1], corner[0] * sn); gUv.push(corner[2], corner[3]);
-      gNrm.push(0, 1, 0); // up-facing normals so the cards catch the same night light as the ground
-    }
-    gIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-  };
-  addGrassQuad(0); addGrassQuad(Math.PI / 2);
-  const grassGeo = new THREE.BufferGeometry();
-  grassGeo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
-  grassGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gUv, 2));
-  grassGeo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
-  grassGeo.setIndex(gIdx);
-  // no shadow receiving + a hint of green emissive: cards inside building shadows stay lush instead of going pitch black
-  const grassMat = new THREE.MeshLambertMaterial({ map: grassTex, alphaTest: 0.42, side: THREE.DoubleSide, emissive: 0x111c0d, emissiveMap: grassTex, emissiveIntensity: 0.55 });
-  // keep tufts out of building footprints & wall lines (no cards poking through floors/walls)
-  const grassPts = data.grass.filter((g: any) => !data.solids.some((sd: any) => Math.abs(g.x - sd.x) < sd.w / 2 + 0.12 && Math.abs(g.z - sd.z) < sd.d / 2 + 0.12));
-  const grassIm = new THREE.InstancedMesh(grassGeo, grassMat, grassPts.length), go = new THREE.Object3D(), gcol = new THREE.Color();
+  // Grass tufts: cached sprite/geometry/material shared across rounds on crossed alpha-tested cards,
+  // ONE InstancedMesh (4 tris/tuft, 1 draw call, no shadow pass). Thinned on mobile/low-end tiers.
+  const gv = getGrassVisuals();
+  const grassSkip = VERY_LOW ? 4 : LOW_POWER ? 2 : 1;
+  const grassPts = data.grass.filter((g: any, gi: number) => gi % grassSkip === 0 && !data.solids.some((sd: any) => Math.abs(g.x - sd.x) < sd.w / 2 + 0.12 && Math.abs(g.z - sd.z) < sd.d / 2 + 0.12));
+  const grassIm = new THREE.InstancedMesh(gv.geo, gv.mat, grassPts.length), go = new THREE.Object3D(), gcol = new THREE.Color();
   grassPts.forEach((g: any, i: number) => {
     const gh = treeHash(g.x * 1.7 + 0.3, g.z * 2.3 - 1.1), gh2 = treeHash(g.z * 1.3 - 0.7, g.x * 0.9 + 2.1);
     const gw = 0.54 + gh * 0.62, ghh = gw * (0.72 + gh2 * 0.48);
@@ -467,7 +517,7 @@ function build(index: number, npcs = true) {
     grassIm.setColorAt(i, gcol.setHSL(0.25 + gh2 * 0.05, 0.12 + gh * 0.16, 0.74 + gh * 0.26));
   });
   grassIm.instanceMatrix.needsUpdate = true; if (grassIm.instanceColor) grassIm.instanceColor.needsUpdate = true;
-  grassIm.receiveShadow = false; grassIm.frustumCulled = false; world.add(grassIm);
+  grassIm.name = 'grass'; grassIm.receiveShadow = false; grassIm.frustumCulled = false; world.add(grassIm);
   // Ground mist + ghostly fireflies (cheap sprites / one Points draw call)
   mistSprites = [];
   const mb = data.bounds;
@@ -489,6 +539,7 @@ function build(index: number, npcs = true) {
   const ffGeo = new THREE.BufferGeometry(); ffGeo.setAttribute('position', new THREE.BufferAttribute(fireflyBase.slice(), 3));
   fireflyPoints = new THREE.Points(ffGeo, new THREE.PointsMaterial({ map: dotTex, color: 0xd8ff9c, size: 0.42, transparent: true, opacity: 0.72, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, fog: false }));
   fireflyPoints.frustumCulled = false; world.add(fireflyPoints);
+  shadowReset = true; shadowAcc = 0;
   for (const s of data.solids) solids.push({ x: s.x, z: s.z, w: s.w, d: s.d });
   for (const h of data.houses) {
     const mark = mesh(new THREE.TorusGeometry(0.55, 0.05, 8, 32), new THREE.MeshBasicMaterial({ color: 0xffd04a }), h.x, h.markY, h.z);
@@ -509,7 +560,8 @@ addEventListener('keydown', e => {
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) { if (e.code === 'Escape') (t as HTMLInputElement).blur(); return; }
   if (e.code === 'KeyF' && !e.repeat) tryDash();
-  keys[e.code] = true; if (e.code === 'Escape') { if (state === 'mp' || state === 'mpwait') leaveMP(); else pause(); } if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  if (e.code === 'KeyV' && !e.repeat && voice.active) voiceToggleMute();
+  keys[e.code] = true; if (e.code === 'Escape') { if (state === 'mp' || state === 'mpwait') { if (chatEl.classList.contains('open')) setChatOpen(false); else leaveMP(); } else pause(); } if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
 });
 addEventListener('keyup', e => (keys[e.code] = false));
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; run = act = false; });
@@ -553,7 +605,7 @@ function settings() {
   button('Kembali', home);
 }
 function help() {
-  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin. Ambil minyak di titik hijau dan antar ke altar untuk stok; penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Ada chat di pojok kiri bawah. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
+  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Peta kampung diacak prosedural setiap kali kamu mulai. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin. Ambil minyak di titik hijau dan antar ke altar untuk stok; penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Riwayat chat teks tampil tanpa kotak di kiri bawah; tombol 💬 Chat & 🎙️ Suara ada di kanan atas (tekan 🎙️ Suara untuk mengaktifkan mic WebRTC, V / klik lagi untuk mute). Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
   button('Kembali', home);
 }
 function show(title: string, text: string, go: string) {
@@ -561,13 +613,26 @@ function show(title: string, text: string, go: string) {
   if (state === 'pause') button('Ulang level', () => start(level));
   button('Pilih level', () => { state = 'menu'; levels(); }); button('Menu utama', home);
 }
-function start(i: number, run_ = true) {
+async function start(i: number, run_ = true) {
+  const token = ++prepSeq;
+  prepPending = true;
   mode = 'single'; mp = null; mpFocus = null; mpClearUI();
   scene.fog.near = 20; scene.fog.far = 55;
+  showLoading('Menyiapkan kampung…', (LEVELS[i] ? LEVELS[i].name : '') + ' · peta acak', 14);
+  await prepYield(30); // let the loading screen paint before the synchronous map build
+  if (token !== prepSeq) return;
   level = i; build(i); time = got = alarm = prog = peak = 0; spotted = false; pig.position.set(0, 0, 0); pig.rotation.y = 0; camYaw = 0; camPitch = 0.25; drags.clear();
   ritualMem = 0; ritualMarker.visible = false;
   if (pigRig) pigRig.play('Idle', 0);
+  showLoading('Menyiapkan kampung…', 'Menyiapkan grafis…', 80);
+  await prepYield(0);
+  if (token !== prepSeq) return;
+  warmUpScene(); // compile shaders + upload textures behind the overlay
+  await prepYield(0);
+  if (token !== prepSeq) return;
   if (run_) { state = 'play'; $('menu').hidden = true; document.body.classList.remove('inmenu'); ambience(); }
+  ldFillEl.style.width = '100%';
+  prepPending = false; last = performance.now(); hideLoading();
 }
 function pause() { if (state === 'play') { state = 'pause'; stopAmbience(); show('Jeda', LEVELS[level].name, 'Lanjutkan'); } }
 function finish() {
@@ -662,7 +727,7 @@ type MPSession = {
   seen: boolean; heard: boolean; sight: number[]; hear: number[]; over: boolean;
   flame: number; oil: number; oilActive: number[]; gust: boolean; gustLeft: number; frenzy: boolean; trace: number;
   traps: [number, number][]; ping: { x: number; z: number } | null;
-  dashUntil: number; dashReadyAt: number; dashSend: boolean; trapReadyAt: number; actPrev: boolean; trapFlashUntil: number;
+  dashUntil: number; dashReadyAt: number; dashSend: boolean; trapReadyAt: number; actPrev: boolean; trapFlashUntil: number; trapDenyUntil: number;
 };
 let mode: 'single' | 'multi' = 'single';
 let mp: MPSession | null = null;
@@ -780,17 +845,41 @@ function updateCandleHud(M: MPSession) {
   candleHudEl.classList.toggle('frenzy', M.frenzy);
 }
 
-// in-game chat overlay (shown while body.mp is active)
+// in-game chat: transparent chat history at bottom-left (no panel box) + 💬 Chat / 🎙️ voice buttons top-right
 const chatEl = document.createElement('div'); chatEl.id = 'chat';
-const chatLogEl = document.createElement('div'); chatLogEl.id = 'chatlog'; chatEl.appendChild(chatLogEl);
+const chatLogEl = document.createElement('div'); chatLogEl.id = 'chatlog';
 const chatForm = document.createElement('form'); chatForm.id = 'chatform';
 const chatInput = document.createElement('input'); chatInput.id = 'chatinput'; chatInput.className = 'inp'; chatInput.maxLength = 160; chatInput.placeholder = 'Tulis chat…'; chatInput.autocomplete = 'off';
 const chatBtn = document.createElement('button'); chatBtn.type = 'submit'; chatBtn.className = 'btn chatbtn'; chatBtn.textContent = 'Kirim';
-chatForm.appendChild(chatInput); chatForm.appendChild(chatBtn); chatEl.appendChild(chatForm); document.body.appendChild(chatEl);
+chatForm.appendChild(chatInput); chatForm.appendChild(chatBtn);
+chatEl.appendChild(chatLogEl); chatEl.appendChild(chatForm); document.body.appendChild(chatEl);
+
+const commBar = document.createElement('div'); commBar.id = 'commbar';
+const commBtns = document.createElement('div'); commBtns.id = 'commbtns';
+const chatToggleBtn = document.createElement('button'); chatToggleBtn.id = 'chattoggle'; chatToggleBtn.type = 'button'; chatToggleBtn.textContent = '💬 Chat'; chatToggleBtn.title = 'Buka/tutup chat';
+const voiceToggleBtn = document.createElement('button'); voiceToggleBtn.id = 'voicetoggle'; voiceToggleBtn.type = 'button'; voiceToggleBtn.textContent = '🎙️ Suara';
+const voiceOffBtn = document.createElement('button'); voiceOffBtn.id = 'voiceoff'; voiceOffBtn.type = 'button'; voiceOffBtn.textContent = '✕'; voiceOffBtn.title = 'Matikan voice chat';
+const voiceStatusEl = document.createElement('span'); voiceStatusEl.id = 'voicestatus';
+commBtns.appendChild(chatToggleBtn); commBtns.appendChild(voiceToggleBtn); commBtns.appendChild(voiceOffBtn);
+commBar.appendChild(commBtns); commBar.appendChild(voiceStatusEl); document.body.appendChild(commBar);
+const voiceAudioEl = document.createElement('div'); voiceAudioEl.id = 'voiceaudios';
+voiceAudioEl.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;pointer-events:none'; document.body.appendChild(voiceAudioEl);
+
+let chatUnread = 0;
+function updateChatToggle() {
+  chatToggleBtn.textContent = chatUnread > 0 ? `💬 Chat (${chatUnread})` : '💬 Chat';
+  chatToggleBtn.classList.toggle('new', chatUnread > 0);
+}
+function setChatOpen(open: boolean) {
+  chatEl.classList.toggle('open', open);
+  if (open) { chatUnread = 0; updateChatToggle(); try { chatInput.focus(); } catch (_) {} }
+  else { try { chatInput.blur(); } catch (_) {} }
+}
+chatToggleBtn.onclick = () => { chatToggleBtn.blur(); setChatOpen(!chatEl.classList.contains('open')); };
 chatForm.onsubmit = (e) => {
   e.preventDefault(); const text = chatInput.value.trim(); if (!text) return;
   if (mpWs && mpWs.readyState === 1) mpWs.send(JSON.stringify({ t: 'chat', text }));
-  chatInput.value = ''; chatInput.blur();
+  chatInput.value = ''; setChatOpen(false);
 };
 (document.getElementById('dash') as HTMLElement).onpointerdown = (e) => { e.preventDefault(); tryDash(); };
 function renderChat() {
@@ -803,6 +892,277 @@ function renderChat() {
   }
   chatLogEl.scrollTop = chatLogEl.scrollHeight;
 }
+
+/* ---- WebRTC voice chat (P2P full mesh inside a 4-player room, signaling relayed by the WS server) ---- */
+type VoicePeer = { pc: RTCPeerConnection; audio: HTMLAudioElement; pendingIce: RTCIceCandidateInit[]; remoteMuted: boolean };
+type VoiceState = {
+  active: boolean; starting: boolean; muted: boolean; error: string; reqId: number;
+  localStream: MediaStream | null; peers: Map<string, VoicePeer>; remoteState: Map<string, string>;
+};
+const voice: VoiceState = { active: false, starting: false, muted: false, error: '', reqId: 0, localStream: null, peers: new Map(), remoteState: new Map() };
+
+// ICE: Cloudflare STUN fallback + short-lived Cloudflare Realtime TURN credentials from the game server.
+// The server generates/caches the credentials (CLOUDFLARE_TURN_TOKEN_ID / CLOUDFLARE_TURN_API_TOKEN in .env)
+// and exposes them at /turn-credentials, so the TURN secret never reaches the browser.
+const VOICE_STUN_FALLBACK: RTCIceServer[] = [
+  { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }
+];
+let voiceIceServers: RTCIceServer[] = VOICE_STUN_FALLBACK;
+let voiceIceExpires = 0, voiceTurnUrl = '', voiceTurnBackoff = 0, voiceTurnPending: Promise<void> | null = null;
+function voiceTurnEndpoint(wsUrl: string): string {
+  try {
+    const u = new URL(wsUrl);
+    u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+    u.pathname = /\/ws\/?$/.test(u.pathname) ? u.pathname.replace(/\/ws\/?$/, '/turn-credentials') : '/turn-credentials';
+    u.search = ''; u.hash = '';
+    return u.toString();
+  } catch (_) { return ''; }
+}
+function voicePrepareTurn(wsUrl: string) {
+  const next = voiceTurnEndpoint(wsUrl);
+  if (next !== voiceTurnUrl) { voiceTurnUrl = next; voiceIceServers = VOICE_STUN_FALLBACK; }
+  voiceIceExpires = 0; voiceTurnBackoff = 0;
+  void voiceLoadTurn();
+}
+async function voiceLoadTurn(force = false): Promise<void> {
+  if (!voiceTurnUrl) return;
+  const t = Date.now();
+  if (!force && voiceIceExpires > t) return;
+  if (voiceTurnPending) return voiceTurnPending;
+  if (!force && voiceTurnBackoff > t) return;
+  voiceTurnPending = (async () => {
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const to = ctrl ? setTimeout(() => ctrl.abort(), 4000) : 0;
+      let res: Response;
+      try {
+        res = await fetch(voiceTurnUrl, ctrl ? { cache: 'no-store', signal: ctrl.signal } : { cache: 'no-store' });
+      } finally { if (to) clearTimeout(to); }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const j = await res.json();
+      const list = Array.isArray(j && j.iceServers) ? j.iceServers : (j && j.iceServers ? [j.iceServers] : []);
+      const valid: RTCIceServer[] = [];
+      for (const s of list) {
+        if (!s || !s.urls) continue;
+        const urls = Array.isArray(s.urls) ? s.urls.filter((x: any) => typeof x === 'string') : (typeof s.urls === 'string' ? [s.urls] : []);
+        if (!urls.length) continue;
+        const entry: any = { urls };
+        if (s.username) entry.username = String(s.username);
+        if (s.credential) entry.credential = String(s.credential);
+        valid.push(entry as RTCIceServer);
+      }
+      if (valid.length) {
+        voiceIceServers = valid; voiceIceExpires = Date.now() + 10 * 60 * 1000; voiceTurnBackoff = 0;
+        for (const p of voice.peers.values()) { try { p.pc.setConfiguration({ iceServers: valid }); } catch (_) {} }
+      } else {
+        voiceIceExpires = Date.now() + 5 * 60 * 1000; // TURN not configured on server -> keep STUN fallback
+      }
+    } catch (_) {
+      voiceTurnBackoff = Date.now() + 20000;
+    } finally { voiceTurnPending = null; }
+  })();
+  return voiceTurnPending;
+}
+
+function voiceSendRaw(obj: any) { if (mpWs && mpWs.readyState === 1) { try { mpWs.send(JSON.stringify(obj)); } catch (_) {} } }
+function voiceSendState(st: string) { voiceSendRaw({ t: 'voice', d: { st } }); }
+function voiceSignal(to: string, d: any) { voiceSendRaw({ t: 'voice', to, d }); }
+function voiceRemoteActive(id: string) { const st = voice.remoteState.get(id); return st === 'on' || st === 'muted'; }
+function playVoiceAudio(p: VoicePeer) { const pr = p.audio.play(); if (pr && pr.catch) pr.catch(() => {}); }
+function voiceConnectedCount() {
+  let n = 0;
+  for (const p of voice.peers.values()) {
+    const cs = p.pc.connectionState, ics = p.pc.iceConnectionState;
+    if (cs === 'connected' || ics === 'connected' || ics === 'completed') n++;
+  }
+  return n;
+}
+function voicePeerBusy(p: VoicePeer | undefined) {
+  if (!p) return false;
+  const cs = p.pc.connectionState, ics = p.pc.iceConnectionState;
+  return p.pc.signalingState !== 'stable' || cs === 'connecting' || cs === 'connected' || ics === 'checking' || ics === 'connected' || ics === 'completed';
+}
+function closeVoicePeer(id: string) {
+  const p = voice.peers.get(id); if (!p) return;
+  voice.peers.delete(id);
+  try {
+    p.pc.onicecandidate = null; p.pc.ontrack = null; p.pc.onconnectionstatechange = null; p.pc.oniceconnectionstatechange = null;
+    p.pc.close();
+  } catch (_) {}
+  try { p.audio.pause(); p.audio.srcObject = null; if (p.audio.parentNode) p.audio.parentNode.removeChild(p.audio); } catch (_) {}
+}
+function ensureVoicePeer(id: string): VoicePeer | null {
+  if (!voice.active || !voice.localStream || !mp) return null;
+  const existing = voice.peers.get(id);
+  if (existing) {
+    if (existing.pc.connectionState !== 'closed' && existing.pc.signalingState !== 'closed') return existing;
+    closeVoicePeer(id);
+  }
+  const pc = new RTCPeerConnection({ iceServers: voiceIceServers });
+  const audio = document.createElement('audio'); audio.autoplay = true; audio.setAttribute('playsinline', ''); audio.style.display = 'none';
+  voiceAudioEl.appendChild(audio);
+  const p: VoicePeer = { pc, audio, pendingIce: [], remoteMuted: voice.remoteState.get(id) === 'muted' };
+  voice.peers.set(id, p);
+  for (const track of voice.localStream.getAudioTracks()) pc.addTrack(track, voice.localStream);
+  pc.onicecandidate = (e: RTCPeerConnectionIceEvent) => {
+    if (e.candidate) voiceSignal(id, { ice: { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex, usernameFragment: e.candidate.usernameFragment } });
+  };
+  pc.ontrack = (e: RTCTrackEvent) => {
+    const stream = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
+    audio.srcObject = stream; playVoiceAudio(p);
+    if (e.track) e.track.onunmute = () => playVoiceAudio(p);
+    updateVoiceUI();
+  };
+  const onState = () => { if (voice.peers.get(id) === p) updateVoiceUI(); };
+  pc.onconnectionstatechange = onState; pc.oniceconnectionstatechange = onState;
+  return p;
+}
+function flushVoiceIce(p: VoicePeer) {
+  const q = p.pendingIce.splice(0);
+  for (const ice of q) { try { p.pc.addIceCandidate(ice).catch(() => {}); } catch (_) {} }
+}
+async function voiceOffer(id: string) {
+  if (!voice.active || !mp || mp.myId >= id || !voiceRemoteActive(id)) return;
+  const existing = voice.peers.get(id);
+  if (voicePeerBusy(existing)) return;
+  if (existing) closeVoicePeer(id);
+  const p = ensureVoicePeer(id); if (!p) return;
+  try {
+    const offer = await p.pc.createOffer();
+    if (voice.peers.get(id) !== p || p.pc.signalingState !== 'stable') return;
+    await p.pc.setLocalDescription(offer);
+    const desc = p.pc.localDescription;
+    if (desc && desc.sdp && voice.peers.get(id) === p) voiceSignal(id, { sdp: { type: desc.type, sdp: desc.sdp } });
+  } catch (_) {}
+}
+async function voiceHandleSdp(from: string, sdp: any) {
+  if (!voice.active || !mp) return;
+  const p = ensureVoicePeer(from); if (!p) return;
+  try {
+    if (sdp.type === 'offer') {
+      if (p.pc.signalingState !== 'stable') return;
+      await p.pc.setRemoteDescription({ type: 'offer', sdp: String(sdp.sdp) });
+      if (voice.peers.get(from) !== p) return;
+      flushVoiceIce(p);
+      const ans = await p.pc.createAnswer();
+      if (voice.peers.get(from) !== p) return;
+      await p.pc.setLocalDescription(ans);
+      const desc = p.pc.localDescription;
+      if (desc && desc.sdp && voice.peers.get(from) === p) voiceSignal(from, { sdp: { type: desc.type, sdp: desc.sdp } });
+    } else if (sdp.type === 'answer') {
+      if (p.pc.signalingState !== 'have-local-offer') return;
+      await p.pc.setRemoteDescription({ type: 'answer', sdp: String(sdp.sdp) });
+      if (voice.peers.get(from) !== p) return;
+      flushVoiceIce(p);
+    }
+  } catch (_) {}
+}
+function voiceHandleIce(from: string, ice: any) {
+  const p = voice.peers.get(from); if (!p) return;
+  const cand = String(ice.candidate || ''); if (!cand) return;
+  const init: RTCIceCandidateInit = { candidate: cand, sdpMid: ice.sdpMid == null ? null : String(ice.sdpMid), sdpMLineIndex: typeof ice.sdpMLineIndex === 'number' ? ice.sdpMLineIndex : 0 };
+  if (ice.usernameFragment != null) init.usernameFragment = String(ice.usernameFragment);
+  if (p.pc.remoteDescription && p.pc.remoteDescription.type) { try { p.pc.addIceCandidate(init).catch(() => {}); } catch (_) {} }
+  else p.pendingIce.push(init);
+}
+function handleVoiceSignal(m: any) {
+  const from = String(m.from || ''), d = m.d;
+  if (!from || !d || !mp || from === mp.myId) return;
+  if (typeof d.st === 'string') {
+    if (d.st !== 'on' && d.st !== 'muted' && d.st !== 'off') return;
+    voice.remoteState.set(from, d.st);
+    if (d.st === 'off') closeVoicePeer(from);
+    else {
+      const p = voice.peers.get(from);
+      if (p) p.remoteMuted = d.st === 'muted';
+      if (voice.active && mp.myId < from) void voiceOffer(from);
+    }
+    updateVoiceUI();
+    return;
+  }
+  if (!voice.active) return;
+  if (d.sdp && (d.sdp.type === 'offer' || d.sdp.type === 'answer') && typeof d.sdp.sdp === 'string') void voiceHandleSdp(from, d.sdp);
+  else if (d.ice && typeof d.ice === 'object') {
+    if (!voice.peers.has(from)) ensureVoicePeer(from);
+    voiceHandleIce(from, d.ice);
+  }
+}
+function updateVoiceUI() {
+  if (!voiceToggleBtn) return;
+  const total = mp ? Math.max(0, mp.players.length - 1) : 0;
+  voiceToggleBtn.classList.toggle('live', voice.active && !voice.muted);
+  voiceToggleBtn.classList.toggle('muted', voice.active && voice.muted);
+  voiceToggleBtn.disabled = voice.starting;
+  voiceOffBtn.style.display = voice.active || voice.starting ? '' : 'none';
+  if (voice.starting) voiceToggleBtn.textContent = '⏳…';
+  else if (!voice.active) voiceToggleBtn.textContent = '🎙️ Suara';
+  else voiceToggleBtn.textContent = voice.muted ? '🔇 OFF' : '🎙️ ON';
+  voiceToggleBtn.title = !voice.active ? 'Aktifkan voice chat WebRTC' : voice.muted ? 'Mikrofon bisu — klik / V untuk unmute' : 'Mikrofon aktif — klik / V untuk mute';
+  voiceStatusEl.classList.toggle('err', !!voice.error);
+  let full = '';
+  if (voice.error) full = voice.error;
+  else if (voice.starting) full = 'Menunggu izin mikrofon…';
+  else if (voice.active) {
+    const conn = voiceConnectedCount();
+    let mutedPeers = 0; for (const p of voice.peers.values()) if (p.remoteMuted) mutedPeers++;
+    full = (voice.muted ? 'Mic mati' : 'Suara aktif') + ` · ${conn}/${total} teman`;
+    if (mutedPeers > 0) full += ` · ${mutedPeers} bisu`;
+  }
+  voiceStatusEl.textContent = full;
+  voiceStatusEl.title = full;
+  voiceStatusEl.style.display = full ? '' : 'none';
+}
+async function voiceEnable() {
+  if (voice.starting || voice.active) return;
+  if (!mp || !mpWs || mpWs.readyState !== 1) { voice.error = 'Voice chat hanya tersedia saat bermain multiplayer.'; updateVoiceUI(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+    voice.error = 'Browser tidak mendukung voice chat (butuh HTTPS/localhost + WebRTC).'; updateVoiceUI(); return;
+  }
+  voice.error = ''; voice.starting = true; const req = ++voice.reqId; updateVoiceUI();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, video: false });
+    if (req !== voice.reqId || !voice.starting || !mp || !mpWs || mpWs.readyState !== 1) {
+      stream.getTracks().forEach((t) => t.stop());
+      if (req === voice.reqId) { voice.starting = false; updateVoiceUI(); }
+      return;
+    }
+    await voiceLoadTurn(); // fetch Cloudflare TURN credentials (if configured on the server) before negotiating
+    if (req !== voice.reqId || !voice.starting || !mp || !mpWs || mpWs.readyState !== 1) {
+      stream.getTracks().forEach((t) => t.stop());
+      if (req === voice.reqId) { voice.starting = false; updateVoiceUI(); }
+      return;
+    }
+    voice.localStream = stream; voice.active = true; voice.starting = false; voice.muted = false;
+    stream.getAudioTracks().forEach((t) => { t.enabled = true; });
+    voiceSendState('on'); updateVoiceUI();
+    for (const pl of mp.players) if (pl.id !== mp.myId && mp.myId < pl.id) void voiceOffer(pl.id);
+  } catch (err: any) {
+    if (req !== voice.reqId) return;
+    voice.starting = false;
+    const nm = err && err.name ? String(err.name) : '';
+    voice.error = (nm === 'NotAllowedError' || nm === 'SecurityError') ? 'Izin mikrofon ditolak — aktifkan izin mic lalu coba lagi.'
+      : (nm === 'NotFoundError' || nm === 'DevicesNotFoundError') ? 'Mikrofon tidak ditemukan.'
+      : 'Gagal mengakses mikrofon (' + (nm || 'error') + ').';
+    updateVoiceUI();
+  }
+}
+function voiceToggleMute() {
+  if (!voice.active || !voice.localStream) return;
+  voice.muted = !voice.muted;
+  for (const t of voice.localStream.getAudioTracks()) t.enabled = !voice.muted;
+  voiceSendState(voice.muted ? 'muted' : 'on');
+  updateVoiceUI();
+}
+function voiceDisable(announce: boolean) {
+  if (announce && (voice.active || voice.localStream)) voiceSendState('off');
+  voice.reqId++;
+  for (const id of Array.from(voice.peers.keys())) closeVoicePeer(id);
+  if (voice.localStream) { try { voice.localStream.getTracks().forEach((t) => t.stop()); } catch (_) {} }
+  voice.localStream = null; voice.active = false; voice.starting = false; voice.muted = false; voice.error = '';
+  updateVoiceUI();
+}
+voiceToggleBtn.onclick = () => { voiceToggleBtn.blur(); if (voice.starting) return; if (voice.active) voiceToggleMute(); else void voiceEnable(); };
+voiceOffBtn.onclick = () => { voiceOffBtn.blur(); voiceDisable(true); };
 
 function clearMPLabels() {
   while (mpLabelList.length) {
@@ -880,7 +1240,10 @@ function mpClearUI() {
   clearMPLabels();
 }
 function mpReset() {
+  prepSeq++; prepPending = false; hideLoading();
   clearInterval(mpBreakTimer); mpBreakTimer = 0;
+  voiceDisable(false); voice.remoteState.clear();
+  chatUnread = 0; setChatOpen(false); updateChatToggle();
   clearMPLabels(); mp = null; mpFocus = null; mode = 'single'; state = 'menu';
   scene.fog.near = 20; scene.fog.far = 55;
   mpClearUI(); stopAmbience();
@@ -890,7 +1253,7 @@ function mpReset() {
 function mpMenu(status: any = '') {
   if (typeof status !== 'string') status = ''; // never show a DOM event (e.g. PointerEvent) as status text
   state = 'menu'; mode = 'single'; mpClearUI();
-  openScreen('sub', 'Multiplayer', '4 pemain: Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan (tak terlihat Hunter) & dash. Penjaga Lilin satu tim dengan Babi: jaga nyala lilin di altar, teduhkan angin & isi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & mengambil minyak.');
+  openScreen('sub', 'Multiplayer', '4 pemain: Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan (tak terlihat Hunter) & dash. Penjaga Lilin satu tim dengan Babi: jaga nyala lilin di altar, teduhkan angin & isi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & mengambil minyak. Peta kampung diacak prosedural di setiap ronde. Di dalam permainan tersedia chat teks + voice chat WebRTC (tombol 💬 Chat & 🎙️ Suara di kanan atas; V = mute).');
   const form = el('div', 'mpform');
   const r1 = el('label', 'mprow', 'Nama', form);
   const nameIn = document.createElement('input'); nameIn.id = 'mpname'; nameIn.className = 'inp'; nameIn.maxLength = 16; nameIn.value = mpNameValue(); r1.appendChild(nameIn);
@@ -916,7 +1279,8 @@ function mpStartFromForm(action: 'queue' | 'create' | 'join') {
 }
 function mpConnect(url: string, name: string, action: 'queue' | 'create' | 'join', code = '') {
   mpCloseSocket();
-  mpChatLog = []; renderChat();
+  mpChatLog = []; chatUnread = 0; setChatOpen(false); updateChatToggle(); renderChat();
+  voicePrepareTurn(url);
   let ws: WebSocket;
   try { ws = new WebSocket(url); } catch (_) { mpFail('URL server tidak valid.'); return; }
   mpWs = ws; mpIntentional = false;
@@ -935,6 +1299,7 @@ function mpConnect(url: string, name: string, action: 'queue' | 'create' | 'join
   ws.onerror = () => { /* handled by close/timeout */ };
 }
 function mpCloseSocket() {
+  if (voice.active || voice.localStream) voiceDisable(true);
   const ws = mpWs; mpWs = null; mpIntentional = true;
   if (ws) { try { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' })); } catch (_) {} try { ws.close(); } catch (_) {} }
 }
@@ -978,21 +1343,30 @@ function handleMP(m: any) {
       mpChatLog.push({ id: String(m.id || ''), name: String(m.name || 'Pemain').slice(0, 16), role: m.role === 'babi' ? 'babi' : m.role === 'penjaga' ? 'penjaga' : '', text: String(m.text || '').slice(0, 160) });
       if (mpChatLog.length > 80) mpChatLog.shift();
       renderChat();
+      if (!chatEl.classList.contains('open') && mp && String(m.id || '') !== mp.myId) { chatUnread++; updateChatToggle(); }
       break;
+    case 'voice': handleVoiceSignal(m); break;
+    case 'trapno': if (mp) mp.trapDenyUntil = performance.now() + 2000; break;
     case 'cancelled': mpFail(m.reason || 'Permainan dibatalkan.'); break;
     case 'error': mpFail(m.msg || 'Terjadi kesalahan.'); break;
   }
 }
 
-function startMultiplayer(msg: any) {
+async function startMultiplayer(msg: any) {
+  const token = ++prepSeq;
+  const recvAt = performance.now();
+  prepPending = true;
   clearInterval(mpBreakTimer); mpBreakTimer = 0;
   mode = 'multi'; clearMPLabels();
   const MPW = BABI_WORLD.MP;
   // Hunters have shorter vision (more fog of war): the pig & keeper can see further.
   scene.fog.near = msg.you.role === 'hunter' ? 4.5 : 9;
   scene.fog.far = msg.you.role === 'hunter' ? 19 : 32;
+  showLoading('Menyiapkan ronde ' + (msg.round || 1) + '…', (LEVELS[msg.level] ? LEVELS[msg.level].name : '') + ' · peta acak', 14);
+  await prepYield(24);
+  if (token !== prepSeq) return;
   level = msg.level;
-  build(msg.level, false);
+  build(msg.level, false, typeof msg.seed === 'number' ? msg.seed : undefined);
   for (const h of houses) { h.done = false; h.mark.visible = true; }
   time = got = alarm = prog = peak = 0; spotted = false;
   camYaw = 0; camPitch = 0.25; camDist = 4.6; curDist = 4.6; drags.clear();
@@ -1003,10 +1377,10 @@ function startMultiplayer(msg: any) {
     ws: mpWs!, myId: msg.you.id, role: msg.you.role, slot: msg.you.slot, code: msg.code, level: msg.level,
     quota: msg.quota, duration: msg.duration, round: msg.round || 1,
     score: { babi: (msg.score && msg.score.babi) || 0, hunter: (msg.score && msg.score.hunter) || 0 },
-    players: [], local: null, cdUntil: performance.now() + (msg.countdown || 3000), cdShown: -1,
+    players: [], local: null, cdUntil: recvAt + (msg.countdown || 3000), cdShown: -1,
     sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stealHouse: -1, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false,
     flame: 100, oil: 1, oilActive: MPW.oilSpots.map(() => 1), gust: false, gustLeft: 0, frenzy: false, trace: 0,
-    traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0
+    traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0, trapDenyUntil: 0
   };
   mp = M;
   for (const p of msg.players as any[]) {
@@ -1042,7 +1416,16 @@ function startMultiplayer(msg: any) {
   run = act = false; joy.x = joy.y = 0; knob.style.transform = '';
   for (const k in keys) keys[k] = false;
   state = 'mpwait';
+  updateVoiceUI();
   ambience();
+  showLoading('Menyiapkan ronde ' + M.round + '…', 'Menyiapkan grafis…', 80);
+  await prepYield(0);
+  if (token !== prepSeq || mp !== M) return;
+  warmUpScene(); // compile/upload behind the overlay before the countdown becomes visible
+  await prepYield(0);
+  if (token !== prepSeq || mp !== M) return;
+  ldFillEl.style.width = '100%';
+  prepPending = false; last = performance.now(); hideLoading();
 }
 function applyMPSnapshot(m: any) {
   const M = mp; if (!M || M.over) return;
@@ -1121,6 +1504,11 @@ function tryDash() {
   M.dashReadyAt = now + (M.frenzy ? 2500 : 4000);
   M.dashSend = true;
 }
+function trapSiteBlocked(x: number, z: number): boolean {
+  // No salt traps on/around the yellow Ngepet capture circle of an un-stolen house (same rule as the server).
+  const clr = Number(BABI_WORLD.MP && BABI_WORLD.MP.trapSiteClearance) || 2.2;
+  return houses.some(h => !h.done && Math.hypot(h.x - x, h.z - z) < clr);
+}
 function updateMP(dt: number) {
   const M = mp; if (!M || !M.local || state !== 'mp') return;
   const MPW = BABI_WORLD.MP;
@@ -1171,8 +1559,11 @@ function updateMP(dt: number) {
       me.rig.update(dt);
     }
   }
-  // local action press edges (hunter: salt trap local cooldown display)
-  if (me.role === 'hunter' && using && !M.actPrev && nowP >= M.trapReadyAt) M.trapReadyAt = nowP + 7000;
+  // local action press edges (hunter: salt trap local cooldown display; blocked around house capture marks)
+  if (me.role === 'hunter' && using && !M.actPrev && nowP >= M.trapReadyAt) {
+    if (trapSiteBlocked(me.x, me.z)) M.trapDenyUntil = nowP + 2000;
+    else M.trapReadyAt = nowP + 7000;
+  }
   M.actPrev = using;
 
   for (const p of M.players) {
@@ -1259,6 +1650,7 @@ function updateMP(dt: number) {
     else if (M.trapFlashUntil > nowP) hint = 'Jebakan garam kena! Babi di dekat titik merah!';
     else if (me.carry) hint = 'Bawa minyak — antar ke lilin di tengah kampung!';
     else if (selfHeard) hint = 'Dengar langkah babi di dekatmu!';
+    else if (M.trapDenyUntil > nowP || (trapSiteBlocked(me.x, me.z) && nowP >= M.trapReadyAt)) hint = 'Tidak bisa pasang garam di dekat lingkaran rumah!';
     else if (M.got > 0) hint = `Babi sudah mencuri ${M.got}/${M.quota} rumah!`;
     else if (nowP >= M.trapReadyAt) hint = 'Tekan Garam untuk pasang jebakan';
   }
@@ -1344,6 +1736,7 @@ function update(dt: number) {
 const look = new THREE.Vector3();
 let last = performance.now();
 function frame(now: number) {
+  if (prepPending) { last = now; requestAnimationFrame(frame); return; } // overlay covers everything while building
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (state === 'play') update(dt);
   else if (state === 'mp') updateMP(dt);
@@ -1424,26 +1817,42 @@ function frame(now: number) {
     $('count').textContent = `Ngepet : ${got} / ${LEVELS[level].quota}`;
     $('time').textContent = fmtTime(time);
   }
-  sun.position.set(tx - 8, 16, tz + 4); sun.target.position.set(tx, 0, tz); sun.target.updateMatrixWorld(); radar(); R.render(scene, cam); requestAnimationFrame(frame);
+  // Throttled shadow-map updates (16-20 fps, ~8 fps on low-power): big CPU/GPU saving vs every frame.
+  shadowAcc += dt;
+  if (shadowReset || shadowAcc >= (LOW_POWER ? 0.11 : 0.05)) {
+    shadowReset = false; shadowAcc = 0;
+    sun.position.set(tx - 8, 16, tz + 4); sun.target.position.set(tx, 0, tz); sun.target.updateMatrixWorld();
+    R.shadowMap.needsUpdate = true;
+  }
+  radar(); R.render(scene, cam); requestAnimationFrame(frame);
 }
 level = Math.min(save.unlocked, LEVELS.length - 1);
 function bootModels() {
-  state = 'menu';
+  state = 'menu'; prepPending = true;
   openScreen('sub', 'Babi Ngepet', 'Memuat model 3D…');
+  showLoading('Memuat model 3D…', '0 / 16 model', 2);
   const sources = ['assets/models/pig.glb', 'assets/models/villager.glb', 'assets/models/house.glb', 'assets/models/tree.glb',
     'assets/models/cabin.glb', 'assets/models/shed.glb', 'assets/models/scooter.glb', 'assets/models/clothesline.glb',
     'assets/models/fence.glb', 'assets/models/fence_long.glb', 'assets/models/tree2.glb', 'assets/models/fern.glb', 'assets/models/fern2.glb', 'assets/models/mushroom.glb',
     'assets/models/wall.glb', 'assets/models/wall_pillar.glb'];
-  Promise.all(sources.map((u: string) => BABI_GLB.load(u))).then((res: any[]) => {
+  let loadedCount = 0;
+  Promise.all(sources.map((u: string) => BABI_GLB.load(u).then((m: any) => {
+    loadedCount++;
+    showLoading('Memuat model 3D…', `${loadedCount} / ${sources.length} model`, Math.round(loadedCount / sources.length * 55));
+    return m;
+  }))).then((res: any[]) => {
     PIG_MODEL = res[0]; VILLAGER_MODEL = res[1]; HOUSE_MODEL = res[2]; TREE_MODEL = res[3];
     CABIN_MODEL = res[4]; SHED_MODEL = res[5]; SCOOTER_MODEL = res[6]; CLOTHES_MODEL = res[7];
     FENCE_MODEL = res[8]; FENCE_LONG_MODEL = res[9]; TREE2_MODEL = res[10]; FERN_MODEL = res[11]; FERN2_MODEL = res[12]; MUSHROOM_MODEL = res[13];
     WALL_MODEL = res[14]; WALL_PILLAR_MODEL = res[15];
     pigRig = makeCharRig(PIG_MODEL, PIG_SCALE); pig.add(pigRig.root); pigRig.play('Idle', 0);
-    start(level, false); home(); cam.position.set(0, 2.4, 4.3); last = performance.now();
+    home(); cam.position.set(0, 2.4, 4.3); last = performance.now();
+    prepPending = false; // start() takes over the overlay + prepping flag
+    void start(level, false);
     requestAnimationFrame(frame);
   }).catch((err: any) => {
     console.error('Gagal memuat model 3D', err);
+    prepPending = false; hideLoading();
     openScreen('sub', 'Gagal memuat model', 'Model 3D gagal dimuat (' + (err && err.message ? err.message : err) + '). Pastikan game dibuka lewat server (bukan file://), lalu coba lagi.');
     button('Coba Lagi', () => location.reload(), 'on');
   });

@@ -3,7 +3,7 @@
  * Babi Ngepet multiplayer server.
  *  - HTTP: serves the static game from the repo root (http://localhost:8787)
  *  - WebSocket at /ws: matchmaking (4 players -> 1 Babi, 1 Penjaga Lilin, 2 Hunters),
- *    private rooms, chat, candle/oil/trap/dash/cloak mechanics, rounds & series score.
+ *    private rooms, chat, WebRTC voice signaling relay, candle/oil/trap/dash/cloak mechanics, rounds & series score.
  * Run: node server/server.js   (env PORT overrides the port, default 8787)
  */
 const http = require('http');
@@ -11,6 +11,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+// .env support: server/.env (next to this file) and the default cwd .env (repo root); real env vars win.
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('dotenv').config();
 const WORLD = require('../js/layout');
 const MP = WORLD.MP;
 
@@ -44,6 +47,49 @@ const STEAL_SECONDS = 3;
 
 const envNum = (key, def) => { const v = Number(process.env[key]); return process.env[key] !== undefined && Number.isFinite(v) ? v : def; };
 
+// ---- Cloudflare Realtime TURN (optional, for voice chat across strict NATs/firewalls) ----
+// Env vars (server/.env or host env): CLOUDFLARE_TURN_TOKEN_ID + CLOUDFLARE_TURN_API_TOKEN.
+// The TURN key secret stays on the server; clients fetch short-lived credentials from /turn-credentials.
+const TURN_KEY_ID = String(process.env.CLOUDFLARE_TURN_TOKEN_ID || process.env.TURN_KEY_ID || '').trim();
+const TURN_API_TOKEN = String(process.env.CLOUDFLARE_TURN_API_TOKEN || process.env.TURN_KEY_API_TOKEN || '').trim();
+const TURN_TTL = Math.max(60, Math.min(172800, Number(process.env.CLOUDFLARE_TURN_TTL) || 3600));
+let turnCache = { servers: [], expiresAt: 0, nextTryAt: 0, pending: null };
+async function getTurnIceServers() {
+  if (!TURN_KEY_ID || !TURN_API_TOKEN) return [];
+  const t = Date.now();
+  if (turnCache.servers.length && turnCache.expiresAt > t) return turnCache.servers;
+  if (turnCache.pending) return turnCache.pending;
+  if (turnCache.nextTryAt > t) return turnCache.servers;
+  turnCache.pending = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      let res;
+      try {
+        res = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(TURN_KEY_ID)}/credentials/generate-ice-servers`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${TURN_API_TOKEN}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttl: TURN_TTL }),
+          signal: ctrl.signal
+        });
+      } finally { clearTimeout(timer); }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const json = await res.json();
+      const list = Array.isArray(json && json.iceServers) ? json.iceServers : (json && json.iceServers ? [json.iceServers] : []);
+      if (!list.length) throw new Error('empty iceServers response');
+      turnCache.servers = list;
+      turnCache.expiresAt = Date.now() + Math.max(60, TURN_TTL - Math.min(300, Math.floor(TURN_TTL * 0.2))) * 1000;
+      turnCache.nextTryAt = 0;
+      return list;
+    } catch (e) {
+      console.error('[turn] gagal mengambil kredensial Cloudflare TURN:', e && e.message ? e.message : e);
+      turnCache.nextTryAt = Date.now() + 30000;
+      return turnCache.servers;
+    } finally { turnCache.pending = null; }
+  })();
+  return turnCache.pending;
+}
+
 // candle / oil / gust / frenzy (Penjaga Lilin loop)
 const CANDLE_MAX = 100;
 const CANDLE_START = 100;
@@ -67,6 +113,7 @@ const TRAP_LIFE = 25000;
 const TRAP_MAX = 6;
 const TRAP_STUN_MS = 1200;
 const TRAP_ALARM = 0.18;
+const TRAP_SITE_CLEARANCE = MP.trapSiteClearance || 2.2; // no traps on/around a house's Ngepet capture mark
 
 // mystic trace pings
 const TRACE_THRESHOLD = 0.45;
@@ -156,7 +203,7 @@ function pickSpawns(layout) {
 function startRound(room) {
   room.round = (room.round || 0) + 1;
   if (!room.score) room.score = { babi: 0, hunter: 0 };
-  room.layout = WORLD.generate(MP_LEVELS[Math.floor(Math.random() * MP_LEVELS.length)]);
+  room.layout = WORLD.generate(MP_LEVELS[Math.floor(Math.random() * MP_LEVELS.length)], WORLD.randomSeed()); // fresh procedural map each round
   room.quota = Math.min(MP_QUOTA, room.layout.houses.length);
   room.status = 'countdown';
   room.startAt = now() + COUNTDOWN_MS;
@@ -219,12 +266,12 @@ function startRound(room) {
   const roster = room.players.map((p) => ({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: { x: p.spawnX, z: p.spawnZ } }));
   for (const p of room.players) {
     send(p.ws, {
-      t: 'start', code: room.code, level: room.layout.index, quota: room.quota, duration: ROUND_SECONDS, countdown: COUNTDOWN_MS,
+      t: 'start', code: room.code, level: room.layout.index, seed: room.layout.seed, quota: room.quota, duration: ROUND_SECONDS, countdown: COUNTDOWN_MS,
       round: room.round, score: { babi: room.score.babi, hunter: room.score.hunter },
       players: roster, you: { id: p.id, slot: p.slot, role: p.role }
     });
   }
-  console.log(`[room ${room.code}] round ${room.round} started (level ${room.layout.index}, quota ${room.quota}) - babi: ${room.players[pigSlot].name}, penjaga: ${room.players[keeperSlot].name} | score babi ${room.score.babi} - ${room.score.hunter} hunter`);
+  console.log(`[room ${room.code}] round ${room.round} started (level ${room.layout.index}, seed ${room.layout.seed}, quota ${room.quota}) - babi: ${room.players[pigSlot].name}, penjaga: ${room.players[keeperSlot].name} | score babi ${room.score.babi} - ${room.score.hunter} hunter`);
 }
 
 function tryMatch() {
@@ -291,6 +338,8 @@ function sendSnapshot(room) {
 function leaveRoom(player) {
   const room = player.room;
   if (!room) return;
+  // tell the rest of the room this player left voice (closes their WebRTC peer connections cleanly)
+  for (const q of room.players) if (q !== player) send(q.ws, { t: 'voice', from: player.id, d: { st: 'off' } });
   const name = player.name;
   const wasRole = player.role;
   player.room = null;
@@ -388,6 +437,45 @@ function onMessage(player, raw) {
       player.lastChat = ct;
       const msg = { t: 'chat', id: player.id, name: player.name, role: player.role || '', text };
       for (const p of room.players) send(p.ws, msg);
+      break;
+    }
+    case 'voice': {
+      // WebRTC signaling relay (SDP/ICE) between players of the same room + tiny mute-state broadcast.
+      // The server never inspects media; audio flows peer-to-peer (DTLS-SRTP).
+      const room = player.room;
+      if (!room) break;
+      const d = m.d;
+      if (!d || typeof d !== 'object') break;
+      if (typeof d.st === 'string') {
+        if (d.st !== 'on' && d.st !== 'muted' && d.st !== 'off') break;
+        const vt = now();
+        if (vt - (player.lastVoice || 0) < 30) break;
+        player.lastVoice = vt;
+        const evt = { t: 'voice', from: player.id, d: { st: d.st } };
+        for (const p of room.players) if (p !== player) send(p.ws, evt);
+        break;
+      }
+      const target = room.players.find((p) => p !== player && p.id === String(m.to || ''));
+      if (!target) break;
+      let out = null;
+      if (d.sdp && (d.sdp.type === 'offer' || d.sdp.type === 'answer') && typeof d.sdp.sdp === 'string' && d.sdp.sdp.length > 0 && d.sdp.sdp.length <= 16000) {
+        out = { sdp: { type: d.sdp.type, sdp: d.sdp.sdp } };
+      } else if (d.ice && typeof d.ice === 'object') {
+        const ic = d.ice;
+        const cand = typeof ic.candidate === 'string' ? ic.candidate.slice(0, 700) : '';
+        if (!cand) break;
+        const mline = Number(ic.sdpMLineIndex);
+        out = {
+          ice: {
+            candidate: cand,
+            sdpMid: ic.sdpMid == null ? null : String(ic.sdpMid).slice(0, 32),
+            sdpMLineIndex: Number.isFinite(mline) ? clamp(Math.floor(mline), 0, 64) : 0,
+            usernameFragment: ic.usernameFragment == null ? null : String(ic.usernameFragment).slice(0, 128)
+          }
+        };
+      }
+      if (!out) break;
+      send(target.ws, { t: 'voice', from: player.id, d: out });
       break;
     }
     case 'leave':
@@ -518,8 +606,14 @@ setInterval(() => {
     if (room.traps.length) room.traps = room.traps.filter((tr) => tr.expiresAt > t);
     for (const h of hunters) {
       if (h.act && !h.actPrev && t >= h.trapReadyAt && room.traps.length < TRAP_MAX) {
-        room.traps.push({ x: h.x, z: h.z, owner: h.id, expiresAt: t + TRAP_LIFE });
-        h.trapReadyAt = t + TRAP_CD;
+        // Hunters may not place salt traps on the capture site (yellow circle) of an un-stolen house.
+        const onSite = room.layout.houses.some((hs, i) => !room.stolen[i] && Math.hypot(hs.x - h.x, hs.z - h.z) < TRAP_SITE_CLEARANCE);
+        if (onSite) {
+          send(h.ws, { t: 'trapno' });
+        } else {
+          room.traps.push({ x: h.x, z: h.z, owner: h.id, expiresAt: t + TRAP_LIFE });
+          h.trapReadyAt = t + TRAP_CD;
+        }
       }
     }
 
@@ -634,7 +728,18 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, queue: queue.length, rooms: rooms.size, clients: wss.clients.size }));
     return;
   }
-  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end('Method not allowed'); return; }
+  if (u.pathname === '/turn-credentials') {
+    if (req.method !== 'GET') { res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: 'Method not allowed' })); return; }
+    getTurnIceServers().then((iceServers) => {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ iceServers, ttl: TURN_TTL, configured: !!(TURN_KEY_ID && TURN_API_TOKEN) }));
+    }).catch(() => {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ iceServers: [], ttl: TURN_TTL, configured: !!(TURN_KEY_ID && TURN_API_TOKEN) }));
+    });
+    return;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { 'Content-Type': 'text/plain' }); res.end('Method not allowed'); return; }
   let rel;
   try { rel = decodeURIComponent(u.pathname); } catch (_) { res.writeHead(400); res.end('Bad request'); return; }
   if (rel === '/') rel = '/index.html';
@@ -653,7 +758,7 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: 2048 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 24576 }); // SDP offers/answers can exceed 2 KB
 // WebSockets are not subject to browser CORS; ws accepts handshakes from any Origin by default.
 server.on('upgrade', (req, socket, head) => {
   let pathname = '';
@@ -665,7 +770,7 @@ wss.on('connection', (ws) => {
   const player = {
     id: 'p' + nextId++, ws, name: '', room: null, slot: -1, role: null,
     x: 0, z: 0, r: 0, spawnX: 0, spawnZ: 0, act: false, actPrev: false, run: false, moving: false,
-    lastInput: 0, lastChat: 0, color: 0, carry: 0, still: 0, hidden: false,
+    lastInput: 0, lastChat: 0, lastVoice: 0, color: 0, carry: 0, still: 0, hidden: false,
     dashUntil: 0, dashReadyAt: 0, stunUntil: 0, trapReadyAt: 0
   };
   ws.isAlive = true;
@@ -678,4 +783,5 @@ wss.on('connection', (ws) => {
 
 server.listen(PORT, () => {
   console.log(`Babi Ngepet server listening on http://localhost:${PORT} (WebSocket: ws://localhost:${PORT}/ws)`);
+  console.log(TURN_KEY_ID && TURN_API_TOKEN ? 'Cloudflare TURN credentials: configured (/turn-credentials)' : 'Cloudflare TURN credentials: not configured (STUN only; set CLOUDFLARE_TURN_TOKEN_ID & CLOUDFLARE_TURN_API_TOKEN in server/.env)');
 });

@@ -46,15 +46,32 @@ body.mp #fog{display:block}
 body.inmenu #fog{display:none}
 #series{display:none;font-size:calc(22*var(--u));color:#ffd9a0;line-height:1.2}
 body.mp #series{display:block}
-#chat{display:none;position:fixed;left:12px;bottom:calc(420*var(--u) + env(safe-area-inset-bottom,0px));z-index:4;width:min(320px,44vw);flex-direction:column;gap:4px;background:#0b0d12b8;border:2px solid #ffffff44;border-radius:14px;padding:8px;box-sizing:border-box}
+/* transparent chat history (no box) at bottom-left; history stays, input opens on demand */
+#chat{display:none;position:fixed;left:10px;bottom:calc(420*var(--u) + env(safe-area-inset-bottom,0px));z-index:4;width:min(264px,40vw);flex-direction:column;gap:4px;pointer-events:none}
 body.mp #chat{display:flex}
-body.inmenu #chat{bottom:12px}
-#chatlog{overflow-y:auto;display:flex;flex-direction:column;gap:3px;font-size:13px;line-height:1.3;max-height:calc(130*var(--u));scrollbar-width:thin;touch-action:pan-y;user-select:text;-webkit-user-select:text}
+body.inmenu #chat{bottom:10px}
+#chatlog{overflow-y:auto;display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:1.3;max-height:calc(128*var(--u));scrollbar-width:none;pointer-events:auto;touch-action:pan-y;user-select:text;-webkit-user-select:text;text-shadow:0 1px 3px #000,0 0 6px #000}
+#chatlog::-webkit-scrollbar{display:none}
 #chatlog:empty{display:none}
+.chatmsg{background:none;padding:0}
 .chatmsg b{color:#ffe08a}.chatmsg.babi b{color:#ffb3b8}.chatmsg.penjaga b{color:#9ff0c0}.chatmsg span{color:#fff;word-break:break-word}
-#chatform{display:flex;gap:6px}
-#chatform .inp{padding:6px 10px;font-size:13px;border-radius:8px}
-.chatbtn{min-width:0;padding:6px 12px;font-size:13px;border-radius:8px;box-shadow:none}
+#chatform{display:none;gap:3px;pointer-events:auto}
+#chat.open #chatform{display:flex}
+#chatform .inp{padding:4px 7px;font-size:11px;border-radius:6px;border-width:1px;background:#0b0d12d8}
+.chatbtn{min-width:0;padding:4px 8px;font-size:11px;border-radius:6px;box-shadow:none;white-space:nowrap}
+/* top-right communication buttons, below the objective box + alarm bar */
+#commbar{display:none;position:fixed;right:calc(18*var(--u));top:calc(166*var(--u) + env(safe-area-inset-top,0px));z-index:4;flex-direction:column;align-items:flex-end;gap:3px;pointer-events:none}
+body.mp #commbar{display:flex}
+body.inmenu #commbar{display:none}
+#commbtns{display:flex;align-items:center;gap:4px;pointer-events:auto}
+#chattoggle,#voicetoggle,#voiceoff{font:700 12px system-ui;color:#fff;background:#0b0d12d0;border:2px solid #ffffff55;border-radius:999px;padding:5px 11px;cursor:pointer;line-height:1.25;box-shadow:none;min-width:0;touch-action:manipulation;white-space:nowrap}
+#chattoggle.new{border-color:#ffd04a;color:#ffe9a8;box-shadow:0 0 10px #ffd04a55}
+#voicetoggle.live{background:#14382a;border-color:#7fe0a8;color:#d9ffe9;box-shadow:0 0 10px #7fe0a855}
+#voicetoggle.muted{background:#4a1d1d;border-color:#ff9a8a;color:#ffd9d2}
+#voicetoggle:disabled{opacity:.55;cursor:default}
+#voiceoff{background:#2a131b;border-color:#ff8a8a;padding:5px 8px}
+#voicestatus{font-size:10px;line-height:1.2;color:#e3e9f7;text-shadow:0 1px 3px #000,0 0 6px #000;white-space:nowrap;max-width:min(340px,46vw);overflow:hidden;text-overflow:ellipsis;text-align:right}
+#voicestatus.err{color:#ffb3ab}
 #candlehud{display:none;position:fixed;left:50%;top:calc(68*var(--u) + env(safe-area-inset-top,0px));transform:translateX(-50%);z-index:2;background:#0b0d12b8;border:calc(2*var(--u)) solid #ffffff44;border-radius:999px;padding:calc(6*var(--u)) calc(16*var(--u));font-weight:800;font-size:clamp(11px,2.1vmin,16px);white-space:nowrap;pointer-events:none}
 body.mp #candlehud{display:block}
 body.inmenu #candlehud{display:none}
@@ -81,3 +98,14 @@ body.ritual #atmo{box-shadow:inset 0 0 calc(110*var(--u)) rgba(255,40,22,.22);an
 #ritualhud.show{display:block}
 body.inmenu #ritualhud{display:none!important}
 @keyframes ritualpulse{from{box-shadow:0 0 10px #ff2a1a55;border-color:#ff5a4a}to{box-shadow:0 0 28px #ff2a1acc;border-color:#ffb0a4}}
+
+/* ---- loading / preparing overlay (mask world build + shader warm-up) ---- */
+#loading{display:none;position:fixed;inset:0;z-index:50;background:radial-gradient(ellipse at 50% 42%,#101a2e 0%,#070b16 55%,#04060d 100%);align-items:center;justify-content:center;text-align:center;color:#fff;padding:24px;box-sizing:border-box}
+#loading.show{display:flex}
+.ldbox{display:flex;flex-direction:column;align-items:center;gap:12px;max-width:min(88vw,440px);width:100%}
+.ldspin{width:44px;height:44px;border-radius:50%;border:4px solid #ffffff1f;border-top-color:#f2a6aa;border-right-color:#ffd04a;animation:ldspin .8s linear infinite}
+@keyframes ldspin{to{transform:rotate(360deg)}}
+#ldtitle{font-weight:800;font-size:clamp(17px,4.2vmin,24px);text-shadow:0 2px 8px #000;letter-spacing:.2px}
+#ldbar{width:min(72vw,300px);height:7px;border-radius:99px;background:#ffffff20;overflow:hidden}
+#ldfill{display:block;height:100%;width:0%;background:linear-gradient(90deg,#f2a6aa,#ffd04a);border-radius:99px;transition:width .12s linear}
+#ldsub{font-size:12px;color:#c9d3e8;min-height:1.2em;text-shadow:0 1px 4px #000}
