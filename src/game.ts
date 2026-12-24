@@ -223,7 +223,7 @@ function home() {
   state = 'menu'; mode = 'single'; level = Math.min(level, save.unlocked);
   mpClearUI();
   openScreen('home', 'Babi Ngepet', `★ ${total()} / ${LEVELS.length * 3}   ${DIFF[save.diff].name}`, `▶ Main level ${level + 1}`);
-  button('Multiplayer (4 pemain)', mpMenu, 'on'); button('Pilih level', levels); button('Pengaturan', settings); button('Cara main', help);
+  button('Multiplayer (4 pemain)', () => mpMenu(), 'on'); button('Pilih level', levels); button('Pengaturan', settings); button('Cara main', help);
 }
 function levels() {
   openScreen('levels', 'Pilih level', `★ ${total()} / ${LEVELS.length * 3}, tingkat ${DIFF[save.diff].name}`);
@@ -555,7 +555,8 @@ function mpReset() {
   for (const k in keys) keys[k] = false; run = act = false; joy.x = joy.y = 0; knob.style.transform = '';
 }
 
-function mpMenu(status = '') {
+function mpMenu(status: any = '') {
+  if (typeof status !== 'string') status = ''; // never show a DOM event (e.g. PointerEvent) as status text
   state = 'menu'; mode = 'single'; mpClearUI();
   openScreen('sub', 'Multiplayer', '4 pemain: Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan (tak terlihat Hunter) & dash. Penjaga Lilin satu tim dengan Babi: jaga nyala lilin di altar, teduhkan angin & isi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & mengambil minyak.');
   const form = el('div', 'mpform');

@@ -355,7 +355,7 @@ function home() {
     level = Math.min(level, save.unlocked);
     mpClearUI();
     openScreen('home', 'Babi Ngepet', `★ ${total()} / ${LEVELS.length * 3}   ${DIFF[save.diff].name}`, `▶ Main level ${level + 1}`);
-    button('Multiplayer (4 pemain)', mpMenu, 'on');
+    button('Multiplayer (4 pemain)', () => mpMenu(), 'on');
     button('Pilih level', levels);
     button('Pengaturan', settings);
     button('Cara main', help);
@@ -908,6 +908,8 @@ function mpReset() {
     knob.style.transform = '';
 }
 function mpMenu(status = '') {
+    if (typeof status !== 'string')
+        status = ''; // never show a DOM event (e.g. PointerEvent) as status text
     state = 'menu';
     mode = 'single';
     mpClearUI();
