@@ -87,6 +87,25 @@ document.addEventListener('contextmenu', e => {
   if (t && t.closest && t.closest('.p, button, canvas, #joy, #commbar')) e.preventDefault();
 }, { capture: true });
 
+// ---- portrait rotate guide: on touch phones held upright, ask the player to rotate to landscape ----
+let rotateDismissed = false;
+function updateRotateGuide() {
+  const el = document.getElementById('rotate'); if (!el) return;
+  const portrait = IS_COARSE && innerHeight > innerWidth;
+  if (!portrait) rotateDismissed = false; // re-arm for the next time the phone is held upright
+  const show = portrait && !rotateDismissed;
+  el.classList.toggle('show', show);
+  el.setAttribute('aria-hidden', show ? 'false' : 'true');
+}
+{
+  const rotEl = document.getElementById('rotate'), rotGo = document.getElementById('rotgo');
+  if (rotGo) rotGo.addEventListener('click', (e) => { e.preventDefault(); rotateDismissed = true; updateRotateGuide(); });
+  addEventListener('resize', updateRotateGuide);
+  addEventListener('orientationchange', () => { updateRotateGuide(); setTimeout(updateRotateGuide, 120); });
+  try { if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', updateRotateGuide); } catch (_) {}
+  updateRotateGuide();
+}
+
 const hemi = new THREE.HemisphereLight(0x3f527a, 0x0b0908, 0.44); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xa8bccb, 0.55); sun.position.set(-8, 16, 4); sun.castShadow = !LOW_POWER;
 sun.shadow.mapSize.set(LOW_POWER ? 1024 : 2048, LOW_POWER ? 1024 : 2048);

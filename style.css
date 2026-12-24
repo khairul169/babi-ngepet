@@ -157,3 +157,17 @@ canvas,button,.p,#joy{-webkit-touch-callout:none;-webkit-user-select:none;user-s
 #online .dot{width:8px;height:8px;border-radius:50%;background:#6fe695;box-shadow:0 0 8px #6fe695;display:inline-block;flex:0 0 auto}
 #online.off{color:#c9d3e8;opacity:.75}
 #online.off .dot{background:#7d879c;box-shadow:none}
+
+/* portrait rotate-to-landscape guide (touch phones) */
+#rotate{display:none;position:fixed;inset:0;z-index:60;background:radial-gradient(ellipse at 50% 40%,#101a2ee8,#050814f2 70%,#03050cf5);align-items:center;justify-content:center;text-align:center;padding:22px;box-sizing:border-box}
+body.touch #rotate.show{display:flex}
+.rotcard{display:flex;flex-direction:column;align-items:center;gap:10px;width:min(88vw,340px);background:#0b1020ee;border:1.5px solid #ffffff30;border-radius:22px;padding:22px 18px 16px;box-shadow:0 14px 44px #000c;box-sizing:border-box}
+.roticon{width:64px;height:64px;display:flex;align-items:center;justify-content:center}
+.roticon i{display:block;width:26px;height:44px;border:3px solid #f7b3b7;border-radius:7px;box-sizing:border-box;position:relative;animation:rotphone 2.4s ease-in-out infinite;box-shadow:0 0 16px #f7b3b733}
+.roticon i:after{content:'';position:absolute;left:50%;bottom:2px;width:8px;height:3px;border-radius:2px;background:#f7b3b7;transform:translateX(-50%)}
+@keyframes rotphone{0%,16%{transform:rotate(0deg)}44%,66%{transform:rotate(90deg)}92%,100%{transform:rotate(0deg)}}
+.rottitle{font:900 clamp(20px,5.6vmin,26px) system-ui,sans-serif;color:#f7b3b7;text-shadow:0 2px 0 #7a2f3c55;letter-spacing:.2px}
+.rottext{font:600 13px/1.45 system-ui,sans-serif;color:#dfe6f5;opacity:.95;max-width:280px}
+#rotgo{font:700 13px system-ui,sans-serif;color:#fff;background:#1c2440;border:1.5px solid #ffffff44;border-radius:999px;padding:8px 18px;cursor:pointer;margin-top:2px;box-shadow:0 3px 0 #0008}
+#rotgo:active{transform:translateY(2px);box-shadow:none}
+@media (prefers-reduced-motion:reduce){.roticon i{animation:none;transform:rotate(90deg)}}
