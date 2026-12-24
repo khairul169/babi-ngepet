@@ -125,7 +125,7 @@ const PIG_SPAWNS = [[-8, -20], [9, -21], [-10, -28], [10, -30], [0, -35], [0, -1
 const HUNTER_SPAWNS = [[-12, 3], [12, 3], [0, 3], [-7, 3], [8, 3], [0, 4], [-9, -6], [7, -7]];
 const HUNTER_COLORS = [0x46607a, 0x7a4a46, 0x4f6b45, 0xd8d8d8];
 // default player look (matches PIG_COLORS[0].tint / SHIRT_COLORS[0] in src/game.ts)
-const DEFAULT_PIG_COLOR = 0x5f5048;
+const DEFAULT_PIG_COLOR = 0x605149;
 const DEFAULT_SHIRT_COLOR = 0xf0eee8;
 const MP_LEVELS = [0, 1, 2];
 

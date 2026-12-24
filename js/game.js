@@ -603,7 +603,7 @@ const persist = () => { try {
 catch { } };
 const LOOK_KEY = 'babi-look';
 // Linear albedo factor of the pale neutral BoarFur texture (calibrated from the painted atlas).
-const FUR_REF = [0.4465, 0.3930, 0.3251];
+const FUR_REF = [0.4415, 0.3893, 0.3218];
 function srgbLin(c) { c = c / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
 function linSrgb(v) { v = Math.max(0, Math.min(1, v)); return Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055)); }
 function rgbHex(r, g, b) { return ((Math.max(0, Math.min(255, r)) & 255) << 16) | ((Math.max(0, Math.min(255, g)) & 255) << 8) | (Math.max(0, Math.min(255, b)) & 255); }
@@ -619,16 +619,16 @@ function pigSwatchFor(tintHex) {
     return rgbHex(linSrgb(srgbLin(r) * FUR_REF[0]), linSrgb(srgbLin(g) * FUR_REF[1]), linSrgb(srgbLin(b) * FUR_REF[2]));
 }
 const PIG_COLORS = [
-    { id: 'hutan', name: 'Babi Hutan', final: 0x403228, tint: 0x5f5048 },
-    { id: 'hitam', name: 'Hitam Legam', final: 0x222023, tint: 0x353640 },
-    { id: 'coklat', name: 'Coklat Tanah', final: 0x6c4c30, tint: 0x9d7755 },
-    { id: 'merah', name: 'Merah Bara', final: 0x843626, tint: 0xbe5645 },
-    { id: 'kelabu', name: 'Kelabu Batu', final: 0x6a6864, tint: 0x9aa0a8 },
-    { id: 'emas', name: 'Emas Tua', final: 0xac8640, tint: 0xf6cc6f },
+    { id: 'hutan', name: 'Babi Hutan', final: 0x403228, tint: 0x605149 },
+    { id: 'hitam', name: 'Hitam Legam', final: 0x222023, tint: 0x353641 },
+    { id: 'coklat', name: 'Coklat Tanah', final: 0x6c4c30, tint: 0x9e7755 },
+    { id: 'merah', name: 'Merah Bara', final: 0x843626, tint: 0xbf5745 },
+    { id: 'kelabu', name: 'Kelabu Batu', final: 0x6a6864, tint: 0x9ba1a9 },
+    { id: 'emas', name: 'Emas Tua', final: 0xac8640, tint: 0xf8cd6f },
     { id: 'putih', name: 'Putih Tulang', final: 0xd6ccbc, tint: 0xffffff },
-    { id: 'hijau', name: 'Hijau Lumut', final: 0x425e3a, tint: 0x629165 },
-    { id: 'ungu', name: 'Ungu Mistis', final: 0x60407a, tint: 0x8c65cb },
-    { id: 'biru', name: 'Biru Malam', final: 0x344c7c, tint: 0x4e77ce }
+    { id: 'hijau', name: 'Hijau Lumut', final: 0x425e3a, tint: 0x629265 },
+    { id: 'ungu', name: 'Ungu Mistis', final: 0x60407a, tint: 0x8d66cc },
+    { id: 'biru', name: 'Biru Malam', final: 0x344c7c, tint: 0x4f77cf }
 ].map(c => ({ ...c, tint: c.tint }));
 const SHIRT_COLORS = [
     { id: 'putih', name: 'Putih', final: 0xf0eee8, tint: 0xf0eee8 },
@@ -3535,8 +3535,9 @@ function bootModels() {
         'assets/models/cabin.glb', 'assets/models/shed.glb', 'assets/models/scooter.glb', 'assets/models/clothesline.glb',
         'assets/models/fence.glb', 'assets/models/fence_long.glb', 'assets/models/tree2.glb', 'assets/models/fern.glb', 'assets/models/fern2.glb', 'assets/models/mushroom.glb',
         'assets/models/wall.glb', 'assets/models/wall_pillar.glb'];
+    const MODEL_V = '20261225-5'; // bump when model GLBs change so HTTP caches fetch the new meshes/textures
     let loadedCount = 0;
-    Promise.all(sources.map((u) => BABI_GLB.load(u).then((m) => {
+    Promise.all(sources.map((u) => BABI_GLB.load(u + '?v=' + MODEL_V).then((m) => {
         loadedCount++;
         showLoading('Memuat model 3D…', `${loadedCount} / ${sources.length} model`, Math.round(loadedCount / sources.length * 55));
         return m;

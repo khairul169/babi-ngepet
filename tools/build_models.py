@@ -976,8 +976,8 @@ BOAR_SWATCH_RECTS = {
 }
 # Linear albedo factor of the pale fur detail texture (computed from the painted atlas) used
 # to calibrate the default BoarFur material tint and the in-game colour palette.
-BOAR_FUR_REF = (0.4465, 0.3930, 0.3251)
-BOAR_DEFAULT_TINT = (0.116, 0.084, 0.068)  # linear baseColorFactor -> dark charcoal-brown boar (~#60534b sRGB tint)
+BOAR_FUR_REF = (0.4415, 0.3893, 0.3218)
+BOAR_DEFAULT_TINT = (0.1161, 0.0819, 0.0659)  # linear baseColorFactor -> dark charcoal-brown boar (~#605149 sRGB tint)
 
 
 def _boar_smooth(a, b, x):
@@ -1049,7 +1049,8 @@ def boar_recolor_texture(obj):
     posbuf, hit = _boar_raster_pos(me, W, H)
     r, g, b = px[..., 0] * 255.0, px[..., 1] * 255.0, px[..., 2] * 255.0
     lum = 0.299 * r + 0.587 * g + 0.114 * b
-    t = np.clip((lum - 82.0) / (176.0 - 82.0), 0.0, 1.0)
+    # smooth coat: reuse the original soft shading only (no dotted/bristle noise), like the original pig.
+    t = _boar_blur(np.clip((lum - 82.0) / (176.0 - 82.0), 0.0, 1.0), 1)
     v = 0.60 + 0.40 * t
     x, y, z = posbuf[..., 0], posbuf[..., 1], posbuf[..., 2]
     v *= 1.0 - 0.18 * _boar_smooth(-0.02, 0.18, z)        # darker dorsal coat
@@ -1059,23 +1060,14 @@ def boar_recolor_texture(obj):
     dist = np.sqrt((x - sn[0]) ** 2 + (y - sn[1]) ** 2 + (z - sn[2]) ** 2)
     v *= 1.0 - 0.42 * _boar_smooth(0.085, 0.030, dist)     # dark snout
     v *= 1.0 + 0.05 * _boar_smooth(-0.30, -0.42, y) * _boar_smooth(-0.02, 0.08, z)
-    rng = np.random.default_rng(20261225)
-    n1 = _boar_blur(rng.normal(0, 1, (H, W)), 2); n1 /= (n1.std() + 1e-6)
-    n2 = _boar_blur(rng.normal(0, 1, (H, W)), 7); n2 /= (n2.std() + 1e-6)
-    n3 = _boar_blur(rng.normal(0, 1, (H, W)), 4)
-    n3 = (n3 + np.roll(n3, 1, 0) + np.roll(n3, 2, 0) + np.roll(n3, 3, 0)) / 4.0; n3 /= (n3.std() + 1e-6)
-    ns = _boar_blur(rng.normal(0, 1, (H, W)), 2); ns /= (ns.std() + 1e-6)
-    v *= 1.0 + 0.045 * n1 + 0.050 * n2 + 0.048 * ns + 0.022 * n3
-    v = np.clip(v, 0.18, 1.12)
+    v = np.clip(v, 0.30, 1.06)
     base_pale = np.array([218.0, 206.0, 189.0], dtype=np.float32)
     fur = base_pale[None, None, :] * v[..., None]
-    warm = _boar_blur(rng.normal(0, 1, (H, W)), 3); warm /= (warm.std() + 1e-6)
-    fur[..., 0] *= 1.0 + 0.025 * warm
-    fur[..., 2] *= 1.0 - 0.035 * warm
     out = px[..., :3] * 255.0
-    out[skin & ~hit] = base_pale * 0.8
+    out[skin & ~hit] = base_pale * 0.78
     m = skin & hit
     out[m] = fur[m]
+    rng = np.random.default_rng(20261225)
     noise = rng.normal(0, 1, (H, W))
     # tusk swatch: yellowed ivory at the root -> bright ivory tip, subtle growth rings
     tx0, tx1, ty0, ty1 = BOAR_SWATCH_RECTS['tusk']
