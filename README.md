@@ -36,7 +36,7 @@ If you serve the client separately on localhost (e.g. `npx serve .` on port 3000
 
 ### Roles & mechanics
 
-The top-right objective box is role-specific in multiplayer: Babi keeps `Hindari ketahuan sampai berhasil ngepet!`, Penjaga shows `Jaga lilin tetap menyala! Isi minyak & redam angin.` (🕯️), and Hunter shows `Gagalkan ritual Ngepet! Senter Babi, pasang garam & hancurkan kaleng minyak.` (🔦).
+The top-right objective box is role-specific in multiplayer: Babi keeps `Hindari ketahuan sampai berhasil ngepet!`, Penjaga shows `Jaga lilin tetap menyala! Isi minyak & redam angin.` (🕯️), and Hunter shows `Gagalkan Ngepet! Senter Babi, pasang garam & hancurkan minyak.` (🔦). Role objectives use a slightly smaller fitted font (21u / 19u) so they stay inside the HUD box on mobile and desktop.
 
 **🐷 Babi Ngepet (Tim Babi)**
 - Steal 5 houses by standing in the yellow circles and holding `Ngepet` (Space / button) for 3 seconds each, within 4 minutes.

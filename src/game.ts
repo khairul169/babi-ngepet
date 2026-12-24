@@ -1338,17 +1338,19 @@ function makeKeeper(color: number) {
 function roleTitle(role: string) { return role === 'babi' ? '🐷 BABI' : role === 'penjaga' ? '🕯️ PENJAGA LILIN' : '🔦 HUNTER'; }
 // Top-right objective box changes per role in multiplayer (single player keeps the pig objective).
 function setObjective(role: string) {
-  const t = document.getElementById('objtext'), ic = document.getElementById('objicon');
-  if (!t || !ic) return;
+  const box = document.getElementById('objective'), t = document.getElementById('objtext'), ic = document.getElementById('objicon');
+  if (!box || !t || !ic) return;
+  box.dataset.role = role;
   if (role === 'penjaga') {
     t.innerHTML = 'Jaga lilin tetap menyala!<br>Isi minyak & redam angin.';
-    ic.textContent = '🕯️';
+    ic.textContent = '🕯️'; ic.style.fontSize = 'calc(44*var(--u))';
   } else if (role === 'hunter') {
-    t.innerHTML = 'Gagalkan ritual Ngepet!<br>Senter Babi, pasang garam<br>& hancurkan kaleng minyak.';
-    ic.textContent = '🔦';
+    t.innerHTML = 'Gagalkan Ngepet!<br>Senter Babi, pasang garam<br>& hancurkan minyak.';
+    ic.textContent = '🔦'; ic.style.fontSize = 'calc(42*var(--u))';
   } else {
     t.innerHTML = 'Hindari ketahuan<br>sampai berhasil ngepet!';
     ic.innerHTML = '<img src="assets/icons/pig.svg" alt="" width="42" style="width:calc(62*var(--u))">';
+    ic.style.fontSize = '';
   }
 }
 function roleNameId(role: string) { return role === 'babi' ? 'Babi' : role === 'penjaga' ? 'Penjaga Lilin' : 'Hunter'; }

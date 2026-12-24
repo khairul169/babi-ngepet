@@ -126,3 +126,10 @@ body.desktop.mp #keyhint{display:block}
 body.inmenu #keyhint{display:none}
 body.plock canvas{cursor:none}
 body.inmenu canvas{cursor:default!important}
+
+/* role-specific objective box: smaller, fitted font sizes so all roles stay inside the fixed box */
+#objective{font-size:calc(21*var(--u));line-height:1.15;padding:0 calc(4*var(--u));box-sizing:border-box}
+#objective[data-role="penjaga"],#objective[data-role="hunter"]{font-size:calc(19*var(--u))}
+#objective[data-role="hunter"]{line-height:1.12}
+#objtext{min-width:0}
+#objicon{flex:0 0 auto;line-height:1}
