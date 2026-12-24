@@ -1,4 +1,9 @@
 declare const THREE: any;
+declare const BABI_WORLD: any;
+// URL WebSocket server multiplayer untuk produksi (mis. frontend di GitHub Pages, server di domain lain).
+// Contoh: const MP_PROD_WS_URL = 'wss://babi-ngepet-server.example.com/ws';
+// Kosongkan '' untuk mode lokal (ws://localhost:8787/ws). Bisa di-override lewat ?ws=wss://...
+const MP_PROD_WS_URL = '';
 type Box = { x: number; z: number; w: number; d: number };
 type Guard = { g: any; legs: any[]; cone: any; path: number[][]; i: number; wait: number };
 type House = { x: number; z: number; mark: any; done: boolean };
@@ -67,9 +72,6 @@ function house(x: number, z: number, rot: number, m: any) {
   box(0.9, 1.8, 0.08, wood, -1, 0.9, 1.73, g);
   box(1, 1, 0.08, wood, 0.9, 1.6, 1.73, g); box(0.8, 0.8, 0.1, mat(0x3a2a10, { emissive: 0x6a4a18 }), 0.9, 1.6, 1.74, g);
   box(0.06, 0.8, 0.12, wood, 0.9, 1.6, 1.76, g);
-  const side = Math.abs(rot) > 1; solid(x, z, side ? 3.4 : 4.4, side ? 4.4 : 3.4);
-  const mark = mesh(new THREE.TorusGeometry(0.55, 0.05, 8, 32), new THREE.MeshBasicMaterial({ color: 0xffd04a }), x + Math.sin(rot) * 2.5 - Math.cos(rot), 0.06, z + Math.cos(rot) * 2.5 + Math.sin(rot));
-  mark.rotation.x = Math.PI / 2; houses.push({ x: mark.position.x + OX, z: mark.position.z + OZ, mark, done: false });
 }
 const leafM = new THREE.MeshStandardMaterial({ map: loader.load('assets/textures/leaf.png'), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.7 });
 leafM.map.encoding = THREE.sRGBEncoding;
@@ -81,9 +83,9 @@ function leaves(x: number, y: number, z: number, n: number, len: number) {
   }
 }
 function porchHouse() {
-house(7.2, -4, -Math.PI / 2, creamM); houses[houses.length - 1].mark.position.y = 0.34;
+house(7.2, -4, -Math.PI / 2, creamM);
 // porch with pillar, step, bench, barrel
-box(2.6, 0.3, 6, wallM, 4.3, 0.15, -4); solid(3.25, -2.6, 0.5, 0.5);
+box(2.6, 0.3, 6, wallM, 4.3, 0.15, -4);
 box(0.4, 4, 0.4, wallM, 3.25, 2, -2.6); box(0.52, 0.2, 0.52, wallM, 3.25, 1.4, -2.6);
 const eave = box(3, 0.12, 6.4, roofM, 4.2, 3.75, -4); eave.rotation.z = 0.25;
 for (let i = 0; i < 9; i++) box(2.8, 0.1, 0.1, wood, 4.2, 3.6, -1 - i * 0.75).rotation.z = 0.25;
@@ -108,7 +110,6 @@ leaves(-3.4, 0.8, -10.6, 8, 0.8);
 function garden() {
 for (let i = 0; i < 12; i++) { const z = 1.8 - i * 0.34; const h = 1.9 + (i % 3) * 0.15; cyl(0.06, 0.07, h, bamboo, -2.9, h / 2, z); for (let y = 0.25; y < h; y += 0.42) mesh(new THREE.TorusGeometry(0.066, 0.012, 6, 12), wood, -2.9, y + (i % 2) * 0.09, z).rotation.x = Math.PI / 2; for (const y of [0.5, 1.45]) box(0.2, 0.09, 0.05, dark, -2.85, y, z).rotation.x = 0.6; }
 for (const y of [0.5, 1.45]) cyl(0.045, 0.045, 4.1, bamboo, -2.82, y, -0.1).rotation.x = Math.PI / 2;
-solid(-2.9, -0.1, 0.3, 4);
 cyl(0.14, 0.2, 2.8, mat(0x4d6b32), -4, 1.4, -0.8); leaves(-4, 2.8, -0.8, 9, 2.4);
 }
 function clothes() {
@@ -156,7 +157,7 @@ function guard(path: number[][], shirt: number): Guard {
 }
 let guards: Guard[] = [];
 type Level = { quota: number; guards: number; cols: number; rows: number; par: number; name: string };
-const LEVELS: Level[] = ['Gang Pertama', 'Kampung Sebelah', 'Malam Jumat', 'Ronda Ganda', 'Pasar Lama', 'Dusun Gelap', 'Rumah Juragan', 'Purnama'].map((name, i) => ({ name, quota: 3 + i, guards: 2 + Math.floor(i * 0.9), cols: i < 3 ? 3 : 4, rows: 2 + Math.floor(i / 2), par: 80 + i * 30 }));
+const LEVELS: Level[] = BABI_WORLD.LEVELS;
 const DIFF = [{ name: 'Mudah', rate: 0.55, speed: 1.05, range: 5 }, { name: 'Normal', rate: 0.85, speed: 1.35, range: 6 }, { name: 'Sulit', rate: 1.35, speed: 1.75, range: 7 }];
 const KEY = 'babi-ngepet-v1';
 const save: { unlocked: number; diff: number; best: Record<string, { time: number; stars: number }> } = { unlocked: 0, diff: 1, best: {} };
@@ -164,38 +165,42 @@ try { Object.assign(save, JSON.parse(localStorage.getItem(KEY) || '{}')); } catc
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch {} };
 let level = 0, peak = 0, bounds = { x: 21, z: -52 };
 
-function build(index: number) {
-  const L = LEVELS[index]; let seed = 1234 + index * 7919;
-  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+function build(index: number, npcs = true) {
+  const data = BABI_WORLD.generate(index);
   world.traverse((o: any) => o.geometry && o.geometry.dispose()); world.clear();
   solids.length = houses.length = 0; guards = []; root = world;
-  bounds = { x: L.cols * 7, z: -24 - L.rows * 14 };
-  porchHouse(); shedHouse(); garden(); clothes();
-  for (const x of [-15, 16]) place(() => house(0, 0, x < 0 ? Math.PI / 2 : -Math.PI / 2, wallM), x, -10);
-  const cells: number[][] = [];
-  for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) cells.push([(c - (L.cols - 1) / 2) * 14, -31 - r * 14]);
-  cells.sort(() => rnd() - 0.5).forEach(([x, z], i) => {
-    const k = rnd();
-    if (i >= L.quota && k < 0.6) place(() => (k < 0.3 ? garden() : clothes()), x + (k < 0.3 ? 3 : -5), z + (k < 0.3 ? 0 : 14));
-    else if (k < 0.25) place(porchHouse, x - 6, z + 4);
-    else place(() => house(0, 0, [0, Math.PI / 2, -Math.PI / 2][Math.floor(rnd() * 3)], rnd() < 0.5 ? wallM : creamM), x, z);
-    place(() => leaves(0, 0.6, 0, 7, 0.9 + rnd()), x + (rnd() < 0.5 ? -4.5 : 4.5), z + 4);
-  });
-  const X = bounds.x + 2, Z = bounds.z - 2;
-  for (let z = 6; z > Z; z -= 6) for (const x of [-X - 1, X + 1]) { cyl(0.2, 0.3, 3, wood, x, 1.5, z); leaves(x, 3, z, 6, 2.5 + rnd()); }
-  for (let x = -X; x <= X; x += 6) { cyl(0.2, 0.3, 3, wood, x, 1.5, Z); leaves(x, 3, Z, 6, 2.5 + rnd()); }
-  for (let i = 0; i < 90 * L.rows; i++) mesh(new THREE.ConeGeometry(0.03, 0.25, 4), leaf, (rnd() - 0.5) * X * 2, 0.1, 4 + rnd() * (Z - 4)).rotation.z = rnd() - 0.5;
+  bounds = { x: data.bounds.x, z: data.bounds.z };
+  for (const f of data.features) {
+    if (f.t === 'porchHouse') place(porchHouse, f.ox, f.oz);
+    else if (f.t === 'shedHouse') place(shedHouse, f.ox, f.oz);
+    else if (f.t === 'garden') place(garden, f.ox, f.oz);
+    else if (f.t === 'clothes') place(clothes, f.ox, f.oz);
+    else if (f.t === 'house') place(() => house(f.x, f.z, f.rot, f.mat === 'cream' ? creamM : wallM), f.ox, f.oz);
+    else if (f.t === 'leaves') place(() => leaves(0, 0.6, 0, 7, f.len), f.ox, f.oz);
+  }
+  for (const b of data.boundary) { cyl(0.2, 0.3, 3, wood, b.x, 1.5, b.z); leaves(b.x, 3, b.z, 6, b.len); }
+  for (const g of data.grass) mesh(new THREE.ConeGeometry(0.03, 0.25, 4), leaf, g.x, 0.1, g.z).rotation.z = g.r;
+  for (const s of data.solids) solids.push({ x: s.x, z: s.z, w: s.w, d: s.d });
+  for (const h of data.houses) {
+    const mark = mesh(new THREE.TorusGeometry(0.55, 0.05, 8, 32), new THREE.MeshBasicMaterial({ color: 0xffd04a }), h.x, h.markY, h.z);
+    mark.rotation.x = Math.PI / 2; houses.push({ x: h.x, z: h.z, mark, done: false });
+  }
+  if (!npcs) return;
   const shirts = [0xd8d8d8, 0x46607a, 0x7a4a46, 0x4f6b45];
   guards.push(guard([[2.2, -8.5], [-2.2, -8.5]], shirts[0]));
-  for (let i = 1; i < L.guards; i++) {
-    const [x, z] = cells[(i - 1) % cells.length], pts = [[x - 7, z + 7], [x + 7, z + 7], [x + 7, z - 7], [x - 7, z - 7]], s = i % 4;
+  for (let i = 1; i < data.guards; i++) {
+    const [x, z] = data.cells[(i - 1) % data.cells.length], pts = [[x - 7, z + 7], [x + 7, z + 7], [x + 7, z - 7], [x - 7, z - 7]], s = i % 4;
     guards.push(guard([...pts.slice(s), ...pts.slice(0, s)], shirts[i % 4]));
   }
 }
 const $ = (id: string) => document.getElementById(id)!;
 const keys: Record<string, boolean> = {}, joy = { x: 0, y: 0 };
 let run = false, act = false, state = 'menu', time = 0, got = 0, alarm = 0, prog = 0, walk = 0;
-addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Escape') pause(); if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault(); });
+addEventListener('keydown', e => {
+  const t = e.target as HTMLElement | null;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) { if (e.code === 'Escape') (t as HTMLInputElement).blur(); return; }
+  keys[e.code] = true; if (e.code === 'Escape') { if (state === 'mp' || state === 'mpwait') leaveMP(); else pause(); } if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+});
 addEventListener('keyup', e => (keys[e.code] = false));
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; run = act = false; });
 function hold(id: string, set: (v: boolean) => void) { const el = $(id); el.onpointerdown = e => { el.setPointerCapture(e.pointerId); set(true); }; el.onpointerup = el.onpointercancel = () => set(false); }
@@ -214,9 +219,10 @@ function openScreen(name: string, title: string, text: string, go = '') {
 }
 const total = () => LEVELS.reduce((n, _, i) => n + (save.best[`${save.diff}-${i}`]?.stars || 0), 0);
 function home() {
-  state = 'menu'; level = Math.min(level, save.unlocked);
+  state = 'menu'; mode = 'single'; level = Math.min(level, save.unlocked);
+  mpClearUI();
   openScreen('home', 'Babi Ngepet', `★ ${total()} / ${LEVELS.length * 3}   ${DIFF[save.diff].name}`, `▶ Main level ${level + 1}`);
-  button('Pilih level', levels); button('Pengaturan', settings); button('Cara main', help);
+  button('Multiplayer (4 pemain)', mpMenu, 'on'); button('Pilih level', levels); button('Pengaturan', settings); button('Cara main', help);
 }
 function levels() {
   openScreen('levels', 'Pilih level', `★ ${total()} / ${LEVELS.length * 3}, tingkat ${DIFF[save.diff].name}`);
@@ -237,7 +243,7 @@ function settings() {
   button('Kembali', home);
 }
 function help() {
-  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.');
+  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): 1 Babi vs 3 Hunter. Babi mencuri 5 rumah dengan menahan Ngepet. Hunter menyorot Babi dengan senter (geser kamera untuk mengarahkan senter). Alarm penuh = Hunter menang, 5 rumah dicuri atau waktu habis = Babi menang.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Babi / Hunter), lalu ronde berikutnya mulai otomatis dengan Babi yang diacak ulang. Ada chat di pojok kiri bawah. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
   button('Kembali', home);
 }
 function show(title: string, text: string, go: string) {
@@ -246,7 +252,9 @@ function show(title: string, text: string, go: string) {
   button('Pilih level', () => { state = 'menu'; levels(); }); button('Menu utama', home);
 }
 function start(i: number, run_ = true) {
-  level = i; build(i); time = got = alarm = prog = peak = 0; spotted = false; pig.position.set(0, 0, 0); pig.rotation.y = 0; camYaw = 0; camPitch = 0.25; drags.clear();
+  mode = 'single'; mp = null; mpFocus = null; mpClearUI();
+  scene.fog.near = 20; scene.fog.far = 55;
+  level = i; build(i); time = got = alarm = prog = peak = 0; spotted = false; pig.position.set(0, 0, 0); pig.rotation.y = 0; body.position.y = 0; body.rotation.z = 0; camYaw = 0; camPitch = 0.25; drags.clear();
   if (run_) { state = 'play'; $('menu').hidden = true; document.body.classList.remove('inmenu'); sounds.crickets.play().catch(() => {}); }
 }
 function pause() { if (state === 'play') { state = 'pause'; sounds.crickets.pause(); show('Jeda', LEVELS[level].name, 'Lanjutkan'); } }
@@ -263,9 +271,28 @@ $('menu').style.zIndex = '2';
 function radar() {
   const c = map.getContext('2d')!, k = 130 / Math.max(bounds.x * 2, 8 - bounds.z); c.clearRect(0, 0, 140, 140);
   const dot = (x: number, z: number, col: string) => { c.fillStyle = col; c.fillRect(70 + x * k - 3, 135 + (z - 6) * k - 3, 6, 6); };
-  houses.forEach(h => dot(h.x, h.z, h.done ? '#555' : '#ffd04a')); guards.forEach(q => dot(q.g.position.x, q.g.position.z, '#ff453a')); dot(pig.position.x, pig.position.z, '#f2a6aa');
+  houses.forEach(h => dot(h.x, h.z, h.done ? '#555' : '#ffd04a'));
+  if (mode === 'multi' && mp) {
+    const local = mp.local, lx = local ? local.x : 0, lz = local ? local.z : 0;
+    for (const h of houses) if (Math.hypot(h.x - lx, h.z - lz) < 26) dot(h.x, h.z, h.done ? '#555' : '#ffd04a');
+    for (const p of mp.players) {
+      if (p === local) continue;
+      if (Math.hypot(p.x - lx, p.z - lz) > 18) continue; // fog of war on the radar
+      if (p.role === 'babi') { if (local && local.role === 'babi') dot(p.x, p.z, '#f2a6aa'); }
+      else dot(p.x, p.z, local && local.role === 'babi' ? '#ff453a' : '#7ec8ff');
+    }
+    if (local) dot(local.x, local.z, local.role === 'babi' ? '#f2a6aa' : '#ffffff');
+  } else {
+    guards.forEach(q => dot(q.g.position.x, q.g.position.z, '#ff453a')); dot(pig.position.x, pig.position.z, '#f2a6aa');
+  }
+  // fog-of-war overlay on radar: only the area around the player is revealed
+  if (mode === 'multi' && mp) {
+    const g = c.createRadialGradient(70, 75, 26, 70, 75, 72);
+    g.addColorStop(0, 'rgba(8,12,28,0)'); g.addColorStop(0.7, 'rgba(8,12,28,0.45)'); g.addColorStop(1, 'rgba(8,12,28,0.85)');
+    c.fillStyle = g; c.fillRect(0, 0, 140, 140);
+  }
 }
-$('pause').onclick = pause;
+$('pause').onclick = () => { if (state === 'mp' || state === 'mpwait') leaveMP(); else pause(); };
 $('go').onclick = () => { if (state === 'pause') { state = 'play'; $('menu').hidden = true; document.body.classList.remove('inmenu'); } else start(level); play(sounds.oink); sounds.crickets.play().catch(() => {}); ($('go') as HTMLButtonElement).blur(); };
 
 const hit = (x: number, z: number, r: number) => solids.some(b => Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r);
@@ -277,13 +304,383 @@ function sees(q: Guard): boolean {
   return true;
 }
 
+/* ===================== MULTIPLAYER (4 pemain: 1 Babi + 3 Hunter) ===================== */
+type MPPlayer = {
+  id: string; slot: number; name: string; role: string; color: number; spawn: { x: number; z: number };
+  x: number; z: number; r: number; tx: number; tz: number; tr: number; act: boolean; run: boolean; moving: boolean;
+  avatar: any; legs: any[]; cone: any; label: any; isPig: boolean; walk: number;
+};
+type MPSession = {
+  ws: WebSocket; myId: string; role: string; slot: number; code: string; level: number; quota: number; duration: number;
+  round: number; score: { babi: number; hunter: number };
+  players: MPPlayer[]; local: MPPlayer | null; cdUntil: number; cdShown: number;
+  sendAcc: number; time: number; alarm: number; got: number; prog: number; stolen: boolean[];
+  seen: boolean; heard: boolean; sight: number[]; hear: number[]; over: boolean;
+};
+let mode: 'single' | 'multi' = 'single';
+let mp: MPSession | null = null;
+let mpFocus: any = null;
+let mpWs: WebSocket | null = null;
+let mpIntentional = false;
+let mpBreakTimer = 0;
+let mpChatLog: { id: string; name: string; role: string; text: string }[] = [];
+const mpLabelList: any[] = [];
+const fmtTime = (t: number) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+const roleBadge = document.createElement('div'); roleBadge.id = 'rolebadge'; document.body.appendChild(roleBadge);
+const cdEl = document.createElement('div'); cdEl.id = 'cd'; cdEl.innerHTML = '<div id="cdnum"></div><div id="cdrole"></div>'; document.body.appendChild(cdEl);
+
+// in-game chat overlay (shown while body.mp is active)
+const chatEl = document.createElement('div'); chatEl.id = 'chat';
+const chatLogEl = document.createElement('div'); chatLogEl.id = 'chatlog'; chatEl.appendChild(chatLogEl);
+const chatForm = document.createElement('form'); chatForm.id = 'chatform';
+const chatInput = document.createElement('input'); chatInput.id = 'chatinput'; chatInput.className = 'inp'; chatInput.maxLength = 160; chatInput.placeholder = 'Tulis chat…'; chatInput.autocomplete = 'off';
+const chatBtn = document.createElement('button'); chatBtn.type = 'submit'; chatBtn.className = 'btn chatbtn'; chatBtn.textContent = 'Kirim';
+chatForm.appendChild(chatInput); chatForm.appendChild(chatBtn); chatEl.appendChild(chatForm); document.body.appendChild(chatEl);
+chatForm.onsubmit = (e) => {
+  e.preventDefault(); const text = chatInput.value.trim(); if (!text) return;
+  if (mpWs && mpWs.readyState === 1) mpWs.send(JSON.stringify({ t: 'chat', text }));
+  chatInput.value = ''; chatInput.blur();
+};
+function renderChat() {
+  chatLogEl.textContent = '';
+  for (const c of mpChatLog.slice(-40)) {
+    const row = document.createElement('div'); row.className = 'chatmsg' + (c.role === 'babi' ? ' babi' : '');
+    const b = document.createElement('b'); b.textContent = c.name + ': ';
+    const s = document.createElement('span'); s.textContent = c.text;
+    row.appendChild(b); row.appendChild(s); chatLogEl.appendChild(row);
+  }
+  chatLogEl.scrollTop = chatLogEl.scrollHeight;
+}
+
+function clearMPLabels() {
+  while (mpLabelList.length) {
+    const l = mpLabelList.pop(), p = l.parent; if (p) p.remove(l);
+    try { if (l.material) { if (l.material.map) l.material.map.dispose(); l.material.dispose(); } } catch (_) {}
+  }
+}
+function makeLabel(text: string, color: string) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const x = c.getContext('2d')!;
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  let size = 30; x.font = `700 ${size}px system-ui,sans-serif`;
+  while (x.measureText(text).width > 236 && size > 14) { size -= 2; x.font = `700 ${size}px system-ui,sans-serif`; }
+  x.fillStyle = 'rgba(5,8,20,0.55)'; x.fillRect(8, 10, 240, 44);
+  x.fillStyle = color; x.fillText(text, 128, 33);
+  const tex = new THREE.CanvasTexture(c); tex.minFilter = THREE.LinearFilter;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true, depthWrite: false }));
+  sp.scale.set(1.7, 0.43, 1); sp.renderOrder = 999; mpLabelList.push(sp); return sp;
+}
+function makeHunter(color: number) {
+  const g = new THREE.Group(); world.add(g);
+  model('man', g, 0, 0, 0, color);
+  const plLegs: any[] = [-1, 1].map(s => { const l = new THREE.Group(); l.position.set(s * 0.12, 0.96, 0); g.add(l); model('mleg', l); return l; });
+  cyl(0.05, 0.04, 0.22, dark, 0.43, 0.83, -0.14, g).rotation.x = Math.PI / 2;
+  ball(0.055, mat(0xffe2a0, { emissive: 0xffd27a, emissiveIntensity: 1.5 }), 0.43, 0.83, -0.26, g);
+  const spot = new THREE.SpotLight(0xffe2a0, 2, 8.5, 0.55, 0.45); spot.position.set(0.4, 1, -0.2); spot.target.position.set(0.4, 0, -4); g.add(spot, spot.target);
+  const cone = new THREE.Mesh(new THREE.CircleGeometry(6.5, 32, Math.PI / 2 - 0.55, 1.1), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.15, depthWrite: false, side: THREE.DoubleSide }));
+  cone.rotation.x = -Math.PI / 2; cone.position.y = 0.04; g.add(cone);
+  return { g, legs: plLegs, cone };
+}
+// Server URL priority: ?ws= query > MP_PROD_WS_URL (src/game.ts) > localStorage > local default.
+function defaultWsUrl(): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  if (local && location.port === '8787') return `${proto}//${location.host}/ws`;
+  if (local) return `ws://${location.hostname}:8787/ws`;
+  return '';
+}
+function mpUrlValue(): string {
+  const q = new URLSearchParams(location.search).get('ws');
+  if (q) { try { localStorage.setItem('babi-mp-url', q); } catch (_) {} return q; }
+  if (MP_PROD_WS_URL) return MP_PROD_WS_URL;
+  try { const saved = localStorage.getItem('babi-mp-url'); if (saved) return saved; } catch (_) {}
+  return defaultWsUrl();
+}
+function mpNameValue(): string {
+  try { let n = localStorage.getItem('babi-mp-name'); if (!n) { n = 'Pemain' + Math.floor(100 + Math.random() * 900); localStorage.setItem('babi-mp-name', n); } return n; } catch (_) { return 'Pemain'; }
+}
+function mpSetStatus(text: string) { const s = document.getElementById('mpstatus'); if (s) s.textContent = text; }
+function mpClearUI() {
+  document.body.classList.remove('mp', 'mp-babi', 'mp-hunter');
+  const rb = document.getElementById('rolebadge'), cd = document.getElementById('cd');
+  if (rb) rb.style.display = 'none'; if (cd) cd.style.display = 'none';
+  clearMPLabels();
+}
+function mpReset() {
+  clearInterval(mpBreakTimer); mpBreakTimer = 0;
+  clearMPLabels(); mp = null; mpFocus = null; mode = 'single'; state = 'menu';
+  scene.fog.near = 20; scene.fog.far = 55;
+  mpClearUI(); sounds.crickets.pause();
+  for (const k in keys) keys[k] = false; run = act = false; joy.x = joy.y = 0; knob.style.transform = '';
+}
+
+function mpMenu(status = '') {
+  state = 'menu'; mode = 'single'; mpClearUI();
+  openScreen('sub', 'Multiplayer', '4 pemain: 1 Babi vs 3 Hunter. Babi mencuri 5 rumah dengan menahan Ngepet, Hunter menyorot Babi dengan senter sampai alarm penuh.');
+  const form = el('div', 'mpform');
+  const r1 = el('label', 'mprow', 'Nama', form);
+  const nameIn = document.createElement('input'); nameIn.id = 'mpname'; nameIn.className = 'inp'; nameIn.maxLength = 16; nameIn.value = mpNameValue(); r1.appendChild(nameIn);
+  const st = el('p', 'mpstatus', status || 'Cari lawan otomatis, atau buat/gabung room privat (butuh 4 pemain).'); st.id = 'mpstatus';
+  button('Cari Lawan (Matchmaking)', () => mpStartFromForm('queue'), 'on');
+  button('Buat Room Privat', () => mpStartFromForm('create'));
+  const row = el('div', 'row');
+  const codeIn = document.createElement('input'); codeIn.id = 'mpcode'; codeIn.className = 'inp code'; codeIn.maxLength = 4; codeIn.placeholder = 'KODE'; row.appendChild(codeIn);
+  button('Gabung Room', () => mpStartFromForm('join'), '', row);
+  button('Kembali', () => { mpCloseSocket(); mpReset(); home(); });
+}
+function mpStartFromForm(action: 'queue' | 'create' | 'join') {
+  const nameIn = document.getElementById('mpname') as HTMLInputElement | null;
+  const codeIn = document.getElementById('mpcode') as HTMLInputElement | null;
+  const name = ((nameIn && nameIn.value) || '').trim().slice(0, 16) || 'Pemain';
+  const url = mpUrlValue().trim();
+  if (!url) { mpSetStatus('Server multiplayer belum diatur. Isi MP_PROD_WS_URL di src/game.ts atau buka dengan ?ws=wss://server-kamu/ws.'); return; }
+  if (!/^wss?:\/\/\S+$/i.test(url)) { mpSetStatus('URL server tidak valid (harus diawali ws:// atau wss://).'); return; }
+  let code = '';
+  if (action === 'join') { code = ((codeIn && codeIn.value) || '').trim().toUpperCase(); if (code.length !== 4) { mpSetStatus('Masukkan kode room 4 huruf/angka.'); return; } }
+  try { localStorage.setItem('babi-mp-name', name); } catch (_) {}
+  mpConnect(url, name, action, code);
+}
+function mpConnect(url: string, name: string, action: 'queue' | 'create' | 'join', code = '') {
+  mpCloseSocket();
+  mpChatLog = []; renderChat();
+  let ws: WebSocket;
+  try { ws = new WebSocket(url); } catch (_) { mpFail('URL server tidak valid.'); return; }
+  mpWs = ws; mpIntentional = false;
+  let opened = false;
+  const timer = setTimeout(() => { if (!opened && ws === mpWs) { try { ws.close(); } catch (_) {} mpFail('Tidak bisa terhubung ke ' + url + '. Jalankan server (node server/server.js) atau isi URL server yang benar.'); } }, 7000);
+  ws.onopen = () => {
+    opened = true; clearTimeout(timer); if (ws !== mpWs) return;
+    ws.send(JSON.stringify(action === 'join' ? { t: 'join', name, code } : action === 'create' ? { t: 'create', name } : { t: 'queue', name }));
+    showMPWaiting(action === 'queue' ? 'Mencari lawan…' : action === 'create' ? 'Membuat room…' : 'Bergabung ke room ' + code + '…', action === 'queue' ? 'Matchmaking otomatis: 4 pemain = 1 Babi + 3 Hunter.' : 'Menyambung ke server…');
+  };
+  ws.onmessage = (ev: MessageEvent) => { if (ws !== mpWs) return; let m: any; try { m = JSON.parse(String(ev.data)); } catch (_) { return; } handleMP(m); };
+  ws.onclose = () => {
+    if (ws !== mpWs) return; clearTimeout(timer); mpWs = null;
+    if (!mpIntentional) mpFail((opened ? 'Koneksi ke server terputus.' : 'Tidak bisa terhubung ke ' + url + '.') + ' Jalankan server (node server/server.js) atau periksa MP_PROD_WS_URL di src/game.ts atau ?ws=.');
+  };
+  ws.onerror = () => { /* handled by close/timeout */ };
+}
+function mpCloseSocket() {
+  const ws = mpWs; mpWs = null; mpIntentional = true;
+  if (ws) { try { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' })); } catch (_) {} try { ws.close(); } catch (_) {} }
+}
+function mpFail(msg: string) {
+  const ws = mpWs; mpWs = null; mpIntentional = true; if (ws) { try { ws.close(); } catch (_) {} }
+  mpReset(); mpMenu(msg);
+}
+function leaveMP() { mpCloseSocket(); mpReset(); home(); }
+function showMPWaiting(title: string, text: string) {
+  openScreen('sub', title, text);
+  const st = el('p', 'mpstatus', 'Menunggu server…'); st.id = 'mpstatus';
+  button('Batal', () => { mpCloseSocket(); mpReset(); mpMenu(); });
+}
+function showMPQueue(count: number, needed: number) {
+  openScreen('sub', 'Mencari lawan…', `Pemain di antrean: ${count}/${needed}.`);
+  const st = el('p', 'mpstatus', 'Matchmaking otomatis: 4 pemain = 1 Babi + 3 Hunter.'); st.id = 'mpstatus';
+  button('Batal', () => { mpCloseSocket(); mpReset(); mpMenu(); });
+}
+function showMPRoom(m: any) {
+  openScreen('sub', 'Room ' + m.code, `Menunggu pemain ${m.players.length}/${m.needed}. Bagikan kode room ke teman.`);
+  const st = el('p', 'mpstatus', 'Room privat · kode: ' + m.code); st.id = 'mpstatus';
+  const list = el('div', 'mplist');
+  for (const p of m.players) el('div', 'mpitem', p.name + (p.id === m.you ? ' (kamu)' : '') + (p.id === m.host ? ' 👑' : ''), list);
+  button('Keluar Room', () => { mpCloseSocket(); mpReset(); mpMenu(); });
+}
+function handleMP(m: any) {
+  switch (m.t) {
+    case 'queued': if (state !== 'mp' && state !== 'mpwait') showMPQueue(m.count || 0, m.needed || 4); break;
+    case 'room': if (state !== 'mp' && state !== 'mpwait') showMPRoom(m); break;
+    case 'start': startMultiplayer(m); break;
+    case 'snap': if (mp && (state === 'mp' || state === 'mpwait')) applyMPSnapshot(m); break;
+    case 'over': if (mp) handleMPOver(m); break;
+    case 'chat':
+      mpChatLog.push({ id: String(m.id || ''), name: String(m.name || 'Pemain').slice(0, 16), role: m.role === 'babi' ? 'babi' : '', text: String(m.text || '').slice(0, 160) });
+      if (mpChatLog.length > 80) mpChatLog.shift();
+      renderChat();
+      break;
+    case 'cancelled': mpFail(m.reason || 'Permainan dibatalkan.'); break;
+    case 'error': mpFail(m.msg || 'Terjadi kesalahan.'); break;
+  }
+}
+
+function startMultiplayer(msg: any) {
+  clearInterval(mpBreakTimer); mpBreakTimer = 0;
+  mode = 'multi'; clearMPLabels();
+  scene.fog.near = 9; scene.fog.far = 32; // fog of war: shorter view distance in multiplayer
+  level = msg.level;
+  build(msg.level, false);
+  for (const h of houses) { h.done = false; h.mark.visible = true; }
+  time = got = alarm = prog = peak = 0; spotted = false;
+  camYaw = 0; camPitch = 0.25; camDist = 4.6; curDist = 4.6; drags.clear();
+  pig.position.set(0, 0, 0); pig.rotation.y = 0; body.position.y = 0; body.rotation.z = 0;
+  const M: MPSession = {
+    ws: mpWs!, myId: msg.you.id, role: msg.you.role, slot: msg.you.slot, code: msg.code, level: msg.level,
+    quota: msg.quota, duration: msg.duration, round: msg.round || 1,
+    score: { babi: (msg.score && msg.score.babi) || 0, hunter: (msg.score && msg.score.hunter) || 0 },
+    players: [], local: null, cdUntil: performance.now() + (msg.countdown || 3000), cdShown: -1,
+    sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false
+  };
+  mp = M;
+  for (const p of msg.players as any[]) {
+    const isPig = p.role === 'babi';
+    let avatar: any, plLegs: any[], cone: any = null;
+    if (isPig) { avatar = pig; plLegs = legs; avatar.position.set(p.spawn.x, 0, p.spawn.z); avatar.rotation.y = 0; }
+    else { const h = makeHunter(p.color); avatar = h.g; plLegs = h.legs; cone = h.cone; avatar.position.set(p.spawn.x, 0, p.spawn.z); avatar.rotation.y = 0; }
+    // Fog of war: no nametag for the pig (hunters must actually spot it); remote hunter names only visible when close.
+    let label: any = null;
+    if (!isPig && p.id !== msg.you.id) { label = makeLabel(p.name, '#ffe08a'); label.position.y = 2.4; avatar.add(label); label.visible = false; }
+    M.players.push({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: p.spawn, x: p.spawn.x, z: p.spawn.z, r: 0, tx: p.spawn.x, tz: p.spawn.z, tr: 0, act: false, run: false, moving: false, avatar, legs: plLegs, cone, label, isPig, walk: 0 });
+  }
+  M.local = M.players.find(p => p.id === M.myId) || null;
+  mpFocus = M.local ? M.local.avatar : pig;
+  document.body.classList.add('mp', M.role === 'babi' ? 'mp-babi' : 'mp-hunter');
+  $('menu').hidden = true; document.body.classList.remove('inmenu');
+  roleBadge.textContent = (M.role === 'babi' ? '🐷 BABI' : '🔦 HUNTER') + ' · Room ' + M.code;
+  roleBadge.style.display = 'block';
+  cdEl.style.display = 'flex';
+  $('cdrole').textContent = (M.role === 'babi' ? 'Kamu BABI — curi 5 rumah, jangan terlihat!' : 'Kamu HUNTER — sorot Babi dengan senter!') + ` · Ronde ${M.round}`;
+  $('series').textContent = `Ronde ${M.round} · 🐷 ${M.score.babi} - ${M.score.hunter} 🔦`;
+  $('hint').textContent = ''; $('alarm').style.width = '0%'; $('count').textContent = `Ngepet : 0 / ${M.quota}`; $('time').textContent = '00:00';
+  run = act = false; joy.x = joy.y = 0; knob.style.transform = '';
+  for (const k in keys) keys[k] = false;
+  state = 'mpwait';
+  sounds.crickets.play().catch(() => {});
+}
+function applyMPSnapshot(m: any) {
+  const M = mp; if (!M || M.over) return;
+  const prevSeen = M.seen, prevGot = M.got, prevSelf = !!M.sight[M.slot];
+  M.time = m.tm || 0; M.alarm = m.al || 0; M.got = m.got || 0; M.prog = m.pr || 0;
+  M.sight = Array.isArray(m.si) ? m.si : [0, 0, 0, 0]; M.hear = Array.isArray(m.he) ? m.he : [0, 0, 0, 0];
+  M.seen = M.sight.some((v: number) => !!v); M.heard = M.hear.some((v: number) => !!v);
+  const selfSeen = !!M.sight[M.slot];
+  if (Array.isArray(m.st)) {
+    M.stolen = m.st;
+    for (let i = 0; i < houses.length && i < m.st.length; i++) { houses[i].done = !!m.st[i]; houses[i].mark.visible = !m.st[i]; }
+  }
+  if (Array.isArray(m.p)) {
+    for (const p of M.players) {
+      const s = m.p[p.slot]; if (!s) continue;
+      p.tx = s[0]; p.tz = s[1]; p.tr = s[2]; p.act = !!s[3]; p.run = !!s[4]; p.moving = !!s[5];
+      if (p === M.local && Math.hypot(p.x - p.tx, p.z - p.tz) > 2.5) {
+        p.x = p.tx; p.z = p.tz; p.r = p.tr;
+        if (M.role === 'babi') { pig.position.x = p.x; pig.position.z = p.z; pig.rotation.y = p.r; }
+        else { p.avatar.position.x = p.x; p.avatar.position.z = p.z; }
+      }
+    }
+  }
+  if (M.role === 'babi' ? (M.seen && !prevSeen) : (selfSeen && !prevSelf)) play(sounds.alert);
+  if (M.got > prevGot) play(sounds.coin);
+}
+function handleMPOver(m: any) {
+  const M = mp; if (!M || M.over) return;
+  M.over = true; state = 'end'; sounds.crickets.pause(); play(sounds.oink);
+  cdEl.style.display = 'none'; $('hint').textContent = '';
+  if (m.score) M.score = { babi: m.score.babi || 0, hunter: m.score.hunter || 0 };
+  if (m.round) M.round = m.round;
+  $('series').textContent = `Ronde ${M.round} · 🐷 ${M.score.babi} - ${M.score.hunter} 🔦`;
+  const myBabi = M.role === 'babi', won = (m.winner === 'babi') === myBabi;
+  const title = m.winner === 'babi' ? 'Babi Menang!' : 'Hunter Menang!';
+  const final = !!m.final;
+  openScreen('end', title, [
+    m.reason || '',
+    `Rumah dicuri: ${m.got}/${m.quota} · Waktu ${fmtTime(m.time || 0)}`,
+    `${won ? 'Tim kamu menang! 🎉' : 'Tim kamu kalah.'} (Kamu ${myBabi ? 'Babi' : 'Hunter'})`,
+    `Skor seri — 🐷 Babi ${M.score.babi} : ${M.score.hunter} Hunter 🔦 (Ronde ${M.round})`
+  ].join('\n'));
+  clearInterval(mpBreakTimer); mpBreakTimer = 0;
+  if (final) {
+    button('Kembali ke Menu', () => { mpCloseSocket(); mpReset(); home(); }, 'on');
+  } else {
+    const info = el('p', 'mpstatus', `Ronde ${M.round + 1} dimulai otomatis — babi diacak ulang.`); info.id = 'nextround';
+    const until = performance.now() + (m.breakMs || 6000);
+    mpBreakTimer = window.setInterval(() => {
+      if (state !== 'end' || mp !== M || !M.over) { clearInterval(mpBreakTimer); mpBreakTimer = 0; return; }
+      const left = Math.max(0, Math.ceil((until - performance.now()) / 1000));
+      info.textContent = left > 0 ? `Ronde ${M.round + 1} mulai dalam ${left}… (babi diacak ulang)` : 'Memulai ronde berikutnya…';
+    }, 150);
+    button('Keluar ke Menu', () => { mpCloseSocket(); mpReset(); home(); });
+  }
+}
+function updateMP(dt: number) {
+  const M = mp; if (!M || !M.local || state !== 'mp') return;
+  const me = M.local, isPig = me.role === 'babi';
+  const side = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + joy.x;
+  const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joy.y;
+  camYaw += ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 2 * dt;
+  const running = run || keys.ShiftLeft || keys.ShiftRight;
+  const stealing = isPig && (act || keys.Space);
+  const len = Math.hypot(side, fwd), amount = Math.min(1, len);
+  const speed = isPig ? (stealing ? 0 : running ? 5.4 : 2.4) : (running ? 3.8 : 2.6);
+  let mx = 0, mz = 0;
+  if (len > 0.1) {
+    mx = (-Math.sin(camYaw) * fwd + Math.cos(camYaw) * side) / len;
+    mz = (-Math.cos(camYaw) * fwd - Math.sin(camYaw) * side) / len;
+  }
+  const nx = me.x + mx * amount * speed * dt, nz = me.z + mz * amount * speed * dt;
+  if (!hit(nx, me.z, 0.45) && Math.abs(nx) < bounds.x) me.x = nx;
+  if (!hit(me.x, nz, 0.45) && nz < 6 && nz > bounds.z) me.z = nz;
+  const moving = len > 0.1 && speed > 0;
+  if (moving) me.walk += dt * speed * 4;
+  if (isPig) {
+    if (moving) {
+      const diff = Math.atan2(-mx, -mz) - pig.rotation.y;
+      pig.rotation.y += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 10);
+    }
+    pig.position.x = me.x; pig.position.z = me.z; me.r = pig.rotation.y;
+    legs.forEach((l, i) => (l.rotation.x = moving ? Math.sin(me.walk + (i % 2) * Math.PI) * 0.6 : 0));
+    body.position.y = stealing ? -0.18 : moving ? Math.abs(Math.sin(me.walk)) * 0.04 : 0;
+    body.rotation.z = stealing ? Math.sin(performance.now() / 1000 * 14) * 0.07 : 0;
+  } else {
+    me.r = camYaw;
+    me.avatar.position.set(me.x, 0, me.z);
+    me.avatar.rotation.y = camYaw;
+    me.legs.forEach((l: any, i: number) => (l.rotation.x = moving ? Math.sin(me.walk + (i % 2) * Math.PI) * 0.6 : 0));
+  }
+  for (const p of M.players) {
+    if (p === me) continue;
+    const a = p.avatar, k = 1 - Math.exp(-14 * dt);
+    const dx = p.tx - p.x, dz = p.tz - p.z, dist = Math.hypot(dx, dz);
+    p.x += dx * k; p.z += dz * k;
+    let dr = p.tr - p.r; dr = Math.atan2(Math.sin(dr), Math.cos(dr)); p.r += dr * k;
+    a.position.x = p.x; a.position.z = p.z; a.rotation.y = p.r;
+    if (dist > 0.02) p.walk += dt * 10;
+    const movingRemote = dist > 0.02;
+    p.legs.forEach((l: any, i: number) => (l.rotation.x = movingRemote ? Math.sin(p.walk + (i % 2) * Math.PI) * 0.6 : 0));
+    if (p.cone) p.cone.material.color.set(M.sight[p.slot] ? 0xff3b30 : 0xffe08a);
+    if (p.label) p.label.visible = Math.hypot(p.x - me.x, p.z - me.z) < 14;
+  }
+  if (!isPig && me.cone) me.cone.material.color.set(M.sight[me.slot] ? 0xff3b30 : 0xffe08a);
+
+  M.sendAcc += dt;
+  if (M.sendAcc >= 0.05) {
+    M.sendAcc %= 0.05; me.act = stealing;
+    if (M.ws.readyState === 1) M.ws.send(JSON.stringify({ t: 'input', x: +me.x.toFixed(3), z: +me.z.toFixed(3), r: +me.r.toFixed(3), a: stealing ? 1 : 0, run: running ? 1 : 0 }));
+  }
+  $('alarm').style.width = Math.round(M.alarm * 100) + '%';
+  $('count').textContent = `Ngepet : ${M.got} / ${M.quota}`;
+  $('time').textContent = fmtTime(M.time);
+  const near = isPig ? houses.find(h => !h.done && Math.hypot(h.x - me.x, h.z - me.z) < 1.3) : null;
+  const selfSeen = !!M.sight[me.slot], selfHeard = !!M.hear[me.slot];
+  let hint = '';
+  if (isPig) {
+    if (M.seen) hint = 'Kamu terlihat! Sembunyi!';
+    else if (M.heard) hint = 'Lari itu berisik!';
+    else if (near && (stealing || M.prog > 0)) hint = `Ngepet… ${Math.floor(M.prog * 100)}%`;
+    else if (near) hint = 'Tahan tombol Ngepet';
+  } else if (selfSeen) hint = 'Melihat babi! Terus sorot!';
+  else if (selfHeard) hint = 'Dengar langkah babi di dekatmu!';
+  else if (M.got > 0) hint = `Babi sudah mencuri ${M.got}/${M.quota} rumah!`;
+  $('hint').textContent = hint;
+}
+
 // third-person orbit camera: drag to look around, wheel to zoom
 let camYaw = 0, camPitch = 0.25, camDist = 4.6, curDist = 4.6;
 const drags = new Map<number, number[]>(), view = R.domElement;
 view.style.touchAction = 'none';
 view.onpointerdown = (e: PointerEvent) => { view.setPointerCapture(e.pointerId); drags.set(e.pointerId, [e.clientX, e.clientY]); };
 view.onpointermove = (e: PointerEvent) => {
-  const last_ = drags.get(e.pointerId); if (!last_ || state !== 'play') return;
+  const last_ = drags.get(e.pointerId); if (!last_ || (state !== 'play' && state !== 'mp')) return;
   camYaw -= (e.clientX - last_[0]) * 0.006; camPitch = Math.max(-0.05, Math.min(1.1, camPitch + (e.clientY - last_[1]) * 0.004));
   drags.set(e.pointerId, [e.clientX, e.clientY]);
 };
@@ -344,7 +741,14 @@ let last = performance.now();
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (state === 'play') update(dt);
-  const tx = pig.position.x, tz = pig.position.z, flat = Math.cos(camPitch), rise = Math.sin(camPitch);
+  else if (state === 'mp') updateMP(dt);
+  else if (state === 'mpwait' && mp) {
+    const left = mp.cdUntil - now;
+    if (left <= 0) { state = 'mp'; cdEl.style.display = 'none'; }
+    else { const n = Math.ceil(left / 1000); if (mp.cdShown !== n) { mp.cdShown = n; $('cdnum').textContent = String(n); } }
+  }
+  const focus = mode === 'multi' && mpFocus ? mpFocus : pig;
+  const tx = focus.position.x, tz = focus.position.z, flat = Math.cos(camPitch), rise = Math.sin(camPitch);
   const ox = Math.sin(camYaw) * flat, oz = Math.cos(camYaw) * flat;
   let free = camDist; // pull the camera in front of walls
   for (let d = 0.4; d <= camDist; d += 0.2) if (1.3 + rise * d < 3.5 && hit(tx + ox * d, tz + oz * d, 0.2)) { free = Math.max(0.8, d - 0.3); break; }
@@ -354,8 +758,13 @@ function frame(now: number) {
   moon.position.set(cam.position.x - 12, 12.5, cam.position.z - 40);
   houses.forEach(h => h.mark.scale.setScalar(1 + Math.sin(now / 250) * 0.08));
   tail.rotation.z = Math.sin(now / 200) * 0.3;
-  $('count').textContent = `Ngepet : ${got} / ${LEVELS[level].quota}`;
-  $('time').textContent = `${String(Math.floor(time / 60)).padStart(2, '0')}:${String(Math.floor(time % 60)).padStart(2, '0')}`;
-  sun.position.set(pig.position.x - 8, 16, pig.position.z + 4); sun.target.position.copy(pig.position); sun.target.updateMatrixWorld(); radar(); R.render(scene, cam); requestAnimationFrame(frame);
+  if (mode === 'multi' && mp) {
+    $('count').textContent = `Ngepet : ${mp.got} / ${mp.quota}`;
+    $('time').textContent = fmtTime(mp.time);
+  } else {
+    $('count').textContent = `Ngepet : ${got} / ${LEVELS[level].quota}`;
+    $('time').textContent = fmtTime(time);
+  }
+  sun.position.set(tx - 8, 16, tz + 4); sun.target.position.set(tx, 0, tz); sun.target.updateMatrixWorld(); radar(); R.render(scene, cam); requestAnimationFrame(frame);
 }
 level = Math.min(save.unlocked, LEVELS.length - 1); start(level, false); home(); cam.position.set(0, 2.4, 4.3); requestAnimationFrame(frame);

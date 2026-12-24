@@ -1,0 +1,16 @@
+{
+  "name": "babi-ngepet-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Matchmaking + 4-player WebSocket server for Babi Ngepet",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
