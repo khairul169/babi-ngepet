@@ -46,6 +46,10 @@ const NEAR_DIST = 1.3;
 const STEAL_SECONDS = 3;
 
 const envNum = (key, def) => { const v = Number(process.env[key]); return process.env[key] !== undefined && Number.isFinite(v) ? v : def; };
+// pig sprint stamina (must match the client): 5s of running, then locked until fully recovered (10s)
+const PIG_STAMINA_SPRINT_SEC = Math.max(0.2, envNum('BN_STAMINA_SPRINT', 5));
+const PIG_STAMINA_RECOVER_SEC = Math.max(0.2, envNum('BN_STAMINA_RECOVER', 10));
+const PIG_WALK_SPEED = 3.6;
 
 // ---- Cloudflare Realtime TURN (optional, for voice chat across strict NATs/firewalls) ----
 // Env vars (server/.env or host env): CLOUDFLARE_TURN_TOKEN_ID + CLOUDFLARE_TURN_API_TOKEN.
@@ -267,6 +271,8 @@ function startRound(room) {
     p.dashReadyAt = 0;
     p.stunUntil = 0;
     p.trapReadyAt = 0;
+    p.stamina = 1;
+    p.sprintLock = false;
   });
   const roster = room.players.map((p) => ({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, pig: p.pigColor, shirt: p.shirtColor, spawn: { x: p.spawnX, z: p.spawnZ } }));
   for (const p of room.players) {
@@ -331,6 +337,7 @@ function sendSnapshot(room) {
   const msg = {
     t: 'snap', tm: round2(room.time), al: round3(room.alarm), got: room.got, pr: round3(room.prog), nh: room.stealHouse >= 0 ? room.stealHouse : -1,
     st: room.stolen, si: room.sight, he: room.hear, p: ps,
+    sta: round3((room.players.find((q) => q.role === 'babi') || {}).stamina != null ? room.players.find((q) => q.role === 'babi').stamina : 1),
     fl: round1(room.flame), ol: room.oil, of: room.oilSpots.map((s) => (s.active ? 1 : 0)),
     gu: room.gustUntil > t ? 1 : 0, gx: round1(Math.max(0, (room.gustUntil - t) / 1000)),
     fz: room.frenzy ? 1 : 0, tc: round2(room.trace),
@@ -506,24 +513,41 @@ function onMessage(player, raw) {
         player.dashReadyAt = t + (room.frenzy ? DASH_CD_FRENZY : DASH_CD);
       }
       const dt = Math.min(0.5, Math.max(0.001, (t - (player.lastInput || t)) / 1000));
+      const acting = !!m.a, wantRun = !!m.run;
       if (!player.lastInput) {
         player.lastInput = t;
         player.x = x; player.z = z; player.r = r;
-        player.act = !!m.a; player.run = !!m.run; player.moving = false;
+        player.act = acting; player.run = false; player.moving = false;
         break;
       }
+      const isBabi = player.role === 'babi';
+      const stunned = isBabi && player.stunUntil > t;
+      const dashing = isBabi && player.dashUntil > t;
+      // empty stamina locks sprint until it has fully recovered (10s); otherwise run intent drains 5s of sprint
+      if (player.stamina <= 0) player.sprintLock = true;
+      else if (player.sprintLock && player.stamina >= 0.999) player.sprintLock = false;
+      const canSprint = isBabi && wantRun && !player.sprintLock && player.stamina > 0 && !acting && !stunned;
       let maxSpeed = SPEED[player.role] || 3;
-      if (player.role === 'babi') {
-        if (room.frenzy) maxSpeed *= FRENZY_MULT;
-        if (player.dashUntil > t) maxSpeed *= DASH_MULT;
-        if (player.stunUntil > t) { x = player.x; z = player.z; }
+      if (isBabi) {
+        if (dashing) maxSpeed = (room.frenzy ? SPEED.babi * FRENZY_MULT : SPEED.babi) * DASH_MULT;
+        else if (canSprint) { if (room.frenzy) maxSpeed *= FRENZY_MULT; }
+        else maxSpeed = PIG_WALK_SPEED; // walking / exhausted: no sprint speed even while holding run
+        if (stunned) { x = player.x; z = player.z; }
       }
       const dx = x - player.x, dz = z - player.z, dist = Math.hypot(dx, dz);
       const maxStep = maxSpeed * dt * 1.45 + 0.42;
       if (dist > maxStep && dist > 0) { x = player.x + (dx / dist) * maxStep; z = player.z + (dz / dist) * maxStep; }
       player.moving = Math.hypot(x - player.x, z - player.z) > 0.015;
       player.x = x; player.z = z; player.r = r;
-      player.act = !!m.a; player.run = !!m.run;
+      player.act = acting;
+      const sprinting = canSprint && player.moving;
+      if (isBabi) {
+        if (sprinting) player.stamina = Math.max(0, player.stamina - dt / PIG_STAMINA_SPRINT_SEC);
+        else player.stamina = Math.min(1, player.stamina + dt / PIG_STAMINA_RECOVER_SEC);
+        if (player.stamina <= 0) player.sprintLock = true;
+        else if (player.sprintLock && player.stamina >= 0.999) player.sprintLock = false;
+      }
+      player.run = sprinting && !player.sprintLock;
       player.lastInput = t;
       break;
     }
@@ -811,6 +835,7 @@ wss.on('connection', (ws) => {
     id: 'p' + nextId++, ws, name: '', room: null, slot: -1, role: null,
     x: 0, z: 0, r: 0, spawnX: 0, spawnZ: 0, act: false, actPrev: false, run: false, moving: false,
     lastInput: 0, lastChat: 0, lastVoice: 0, color: 0, pigColor: DEFAULT_PIG_COLOR, shirtColor: DEFAULT_SHIRT_COLOR, carry: 0, still: 0, hidden: false,
+    stamina: 1, sprintLock: false,
     dashUntil: 0, dashReadyAt: 0, stunUntil: 0, trapReadyAt: 0
   };
   ws.isAlive = true;

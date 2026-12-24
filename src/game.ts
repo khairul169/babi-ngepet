@@ -742,11 +742,32 @@ function build(index: number, npcs = true, seed?: number) {
 const $ = (id: string) => document.getElementById(id)!;
 const keys: Record<string, boolean> = {}, joy = { x: 0, y: 0 };
 let run = false, act = false, state = 'menu', time = 0, got = 0, alarm = 0, prog = 0, walk = 0;
+// Pig sprint stamina: 5 seconds of running; when empty it locks sprint until fully recovered (10 seconds).
+const STAMINA_SPRINT_SEC = 5, STAMINA_RECOVER_SEC = 10;
+let pigStamina = 1, pigSprintLock = false, runBtnLocked = false, staminaHudPct = -1, staminaHudCls = '';
+const staminaEl = document.getElementById('stamina'), staminaFillEl = document.getElementById('staminafill');
 // Sprint button on mobile toggles instead of holding; visual state is mirrored on the Lari button.
 function setRun(v: boolean) {
   run = v;
   const rb = document.getElementById('run');
-  if (rb) { rb.classList.toggle('on', v); rb.setAttribute('aria-pressed', v ? 'true' : 'false'); }
+  if (rb) {
+    const live = v && !runBtnLocked;
+    rb.classList.toggle('on', live);
+    rb.setAttribute('aria-pressed', live ? 'true' : 'false');
+    rb.classList.toggle('cool', v && runBtnLocked);
+  }
+}
+function setRunLocked(locked: boolean) { if (runBtnLocked === locked) return; runBtnLocked = locked; setRun(run); }
+function paintStaminaHud(visible: boolean, val: number, locked: boolean) {
+  if (!staminaEl || !staminaFillEl) return;
+  const on = !!visible;
+  if (staminaEl.classList.contains('show') !== on) staminaEl.classList.toggle('show', on);
+  if (!on) return;
+  const pct = Math.round(Math.max(0, Math.min(1, val)) * 1000) / 10;
+  if (pct !== staminaHudPct) { staminaHudPct = pct; staminaFillEl.style.width = pct + '%'; }
+  const low = locked || val <= 0.25;
+  const cls = locked ? 'low empty' : low ? 'low' : '';
+  if (cls !== staminaHudCls) { staminaHudCls = cls; staminaEl.classList.toggle('low', low); staminaEl.classList.toggle('empty', locked); }
 }
 addEventListener('keydown', e => {
   const t = e.target as HTMLElement | null;
@@ -970,7 +991,7 @@ async function start(i: number, run_ = true) {
   showLoading('Menyiapkan kampung…', (LEVELS[i] ? LEVELS[i].name : '') + ' · peta acak', 14);
   await prepYield(30); // let the loading screen paint before the synchronous map build
   if (token !== prepSeq) return;
-  level = i; build(i); applyLookToWorld(); time = got = alarm = prog = peak = 0; spotted = false; setRun(false); act = false; pig.position.set(0, 0, 0); pig.rotation.y = 0; camYaw = 0; camPitch = 0.25; drags.clear();
+  level = i; build(i); applyLookToWorld(); time = got = alarm = prog = peak = 0; spotted = false; pigStamina = 1; pigSprintLock = false; runBtnLocked = false; setRun(false); act = false; pig.position.set(0, 0, 0); pig.rotation.y = 0; camYaw = 0; camPitch = 0.25; drags.clear();
   ritualMem = 0; ritualMarker.visible = false;
   if (pigRig) pigRig.play('Idle', 0);
   showLoading('Menyiapkan kampung…', 'Menyiapkan grafis…', 80);
@@ -1134,6 +1155,7 @@ type MPSession = {
   flame: number; oil: number; oilActive: number[]; gust: boolean; gustLeft: number; frenzy: boolean; trace: number;
   traps: [number, number][]; ping: { x: number; z: number } | null;
   dashUntil: number; dashReadyAt: number; dashSend: boolean; trapReadyAt: number; actPrev: boolean; trapFlashUntil: number; trapDenyUntil: number; oilFlashUntil: number;
+  stamina: number; sprintLock: boolean;
 };
 let mode: 'single' | 'multi' = 'single';
 let mp: MPSession | null = null;
@@ -1707,6 +1729,7 @@ function mpReset() {
   mpClearUI(); stopAmbience();
   refreshOnline();
   applyPigLook(myLook.pig);
+  runBtnLocked = false; paintStaminaHud(false, 1, false);
   for (const k in keys) keys[k] = false; setRun(false); act = false; joy.x = joy.y = 0; knob.style.transform = '';
 }
 
@@ -1851,7 +1874,8 @@ async function startMultiplayer(msg: any) {
     players: [], local: null, cdUntil: recvAt + (msg.countdown || 3000), cdShown: -1,
     sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stealHouse: -1, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false,
     flame: 100, oil: 1, oilActive: MPW.oilSpots.map(() => 1), gust: false, gustLeft: 0, frenzy: false, trace: 0,
-    traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0, trapDenyUntil: 0, oilFlashUntil: 0
+    traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0, trapDenyUntil: 0, oilFlashUntil: 0,
+    stamina: 1, sprintLock: false
   };
   mp = M;
   let babiPigColor: number | null = null;
@@ -1891,7 +1915,7 @@ async function startMultiplayer(msg: any) {
   buildMPProps();
   updateCandleHud(M);
   $('dash').classList.remove('cool'); $('act').classList.remove('cool');
-  setRun(false); act = false; joy.x = joy.y = 0; knob.style.transform = '';
+  runBtnLocked = false; setRun(false); paintStaminaHud(M.role === 'babi', 1, false); act = false; joy.x = joy.y = 0; knob.style.transform = '';
   for (const k in keys) keys[k] = false;
   state = 'mpwait';
   updateVoiceUI();
@@ -1919,6 +1943,10 @@ function applyMPSnapshot(m: any) {
   M.frenzy = !!m.fz; M.trace = Number(m.tc) || 0;
   M.traps = Array.isArray(m.tr) ? m.tr : [];
   M.ping = Array.isArray(m.pg) ? { x: m.pg[0], z: m.pg[1] } : null;
+  if (typeof m.sta === 'number' && isFinite(m.sta)) {
+    M.stamina = Math.max(0, Math.min(1, m.sta));
+    if (M.stamina <= 0) M.sprintLock = true; else if (M.sprintLock && M.stamina >= 0.999) M.sprintLock = false;
+  }
   if (Array.isArray(m.st)) {
     M.stolen = m.st;
     for (let i = 0; i < houses.length && i < m.st.length; i++) { houses[i].done = !!m.st[i]; houses[i].mark.visible = !m.st[i]; }
@@ -1996,7 +2024,9 @@ function updateMP(dt: number) {
   const side = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + joy.x;
   const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joy.y;
   camYaw += ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 2 * dt;
-  const running = run || keys.ShiftLeft || keys.ShiftRight;
+  if (M.stamina <= 0) M.sprintLock = true; else if (M.sprintLock && M.stamina >= 0.999) M.sprintLock = false;
+  const wantRun = run || keys.ShiftLeft || keys.ShiftRight;
+  const running = wantRun && !M.sprintLock && M.stamina > 0;
   const using = act || keys.Space;
   const dashing = isPig && nowP < M.dashUntil;
   const stunned = isPig && me.stun > 0;
@@ -2014,6 +2044,12 @@ function updateMP(dt: number) {
     mx = -Math.sin(pig.rotation.y); mz = -Math.cos(pig.rotation.y);
   }
   const moving = (len > 0.1 || (dashing && isPig)) && speed > 0;
+  if (isPig) {
+    if (running && moving) M.stamina = Math.max(0, M.stamina - dt / STAMINA_SPRINT_SEC);
+    else M.stamina = Math.min(1, M.stamina + dt / STAMINA_RECOVER_SEC);
+    if (M.stamina <= 0) M.sprintLock = true; else if (M.sprintLock && M.stamina >= 0.999) M.sprintLock = false;
+    setRunLocked(M.sprintLock); paintStaminaHud(true, M.stamina, M.sprintLock);
+  } else { setRunLocked(false); paintStaminaHud(false, 1, false); }
   const nx = me.x + mx * (len > 0.1 ? amount : 1) * speed * dt, nz = me.z + mz * (len > 0.1 ? amount : 1) * speed * dt;
   if (!hit(nx, me.z, 0.45) && Math.abs(nx) < bounds.x) me.x = nx;
   if (!hit(me.x, nz, 0.45) && nz < 6 && nz > bounds.z) me.z = nz;
@@ -2120,6 +2156,7 @@ function updateMP(dt: number) {
     else if (near) hint = 'Tahan Ngepet';
     else if (me.hidden) hint = 'Menyamar jadi bayangan…';
     else if (M.trace >= 0.45) hint = 'Jejak mistismu makin kuat!';
+    else if (M.sprintLock) hint = 'Stamina habis! Pulih ' + Math.ceil((1 - M.stamina) * STAMINA_RECOVER_SEC) + ' dtk';
     else if (M.flame <= 0) hint = 'Lilin padam…';
   } else if (isKeeper) {
     if (M.flame <= 0) {
@@ -2220,7 +2257,9 @@ function update(dt: number) {
   const side = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + joy.x;
   const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joy.y;
   camYaw += ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 2 * dt;
-  const running = run || keys.ShiftLeft || keys.ShiftRight, stealing = act || keys.Space;
+  if (pigStamina <= 0) pigSprintLock = true; else if (pigSprintLock && pigStamina >= 0.999) pigSprintLock = false;
+  const wantRun = run || keys.ShiftLeft || keys.ShiftRight;
+  const running = wantRun && !pigSprintLock && pigStamina > 0, stealing = act || keys.Space;
   const len = Math.hypot(side, fwd), amount = Math.min(1, len), speed = stealing ? 0 : running ? 6.9 : 3.3; // pig walk/run speed x1.5
   let mx = 0, mz = 0;
   if (len > 0.1) {
@@ -2232,6 +2271,11 @@ function update(dt: number) {
   if (!hit(nx, pig.position.z, 0.45) && Math.abs(nx) < bounds.x) pig.position.x = nx;
   if (!hit(pig.position.x, nz, 0.45) && nz < 6 && nz > bounds.z) pig.position.z = nz;
   const moving = len > 0.1 && speed > 0;
+  if (running && moving) pigStamina = Math.max(0, pigStamina - dt / STAMINA_SPRINT_SEC);
+  else pigStamina = Math.min(1, pigStamina + dt / STAMINA_RECOVER_SEC);
+  if (pigStamina <= 0) pigSprintLock = true; else if (pigSprintLock && pigStamina >= 0.999) pigSprintLock = false;
+  setRunLocked(pigSprintLock);
+  paintStaminaHud(true, pigStamina, pigSprintLock);
   if (moving) walk += dt * speed * 4;
 
   const near = houses.find(h => !h.done && Math.hypot(h.x - pig.position.x, h.z - pig.position.z) < 1.3);
@@ -2273,7 +2317,7 @@ function update(dt: number) {
   peak = Math.max(peak, alarm);
   $('alarm').style.width = alarm * 100 + '%';
   const guardsAware = ritualMem > 0 && guards.some(q => q.alert > 0.3);
-  $('hint').textContent = prog ? `Ngepet… ${Math.floor(prog * 100)}%${guardsAware ? ' · Warga mendekat!' : ''}` : near ? 'Tahan tombol Ngepet' : seen ? 'Kamu terlihat! Sembunyi!' : '';
+  $('hint').textContent = prog ? `Ngepet… ${Math.floor(prog * 100)}%${guardsAware ? ' · Warga mendekat!' : ''}` : near ? 'Tahan tombol Ngepet' : seen ? 'Kamu terlihat! Sembunyi!' : pigSprintLock ? 'Stamina habis! Tunggu pulih...' : '';
   if (alarm >= 1) { state = 'end'; play(sounds.oink); show('Ketahuan!', `Warga menangkapmu. Rumah dicuri: ${got} dari ${LEVELS[level].quota}.`, 'Coba lagi'); }
   else if (got >= LEVELS[level].quota) finish();
 }
