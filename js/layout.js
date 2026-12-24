@@ -94,8 +94,7 @@
     oilSpots: [{ x: -10, z: -9 }, { x: 10, z: -9 }, { x: -10, z: -20 }, { x: 10, z: -20 }],
     candleRadius: 1.9,
     oilRadius: 1.25,
-    trapRadius: 0.9,
-    keeperSight: 3.2
+    trapRadius: 0.9
   };
   return { LEVELS: LEVELS, generate: generate, MP: MP };
 });

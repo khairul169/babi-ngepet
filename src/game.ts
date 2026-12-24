@@ -244,7 +244,7 @@ function settings() {
   button('Kembali', home);
 }
 function help() {
-  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): 1 Babi, 1 Penjaga Lilin, 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan (sulit dilihat). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN: jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang, dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Ambil minyak di titik hijau dan antar ke altar untuk stok Penjaga Lilin. Penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Babi / Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Ada chat di pojok kiri bawah. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
+  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin. Ambil minyak di titik hijau dan antar ke altar untuk stok; penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Ada chat di pojok kiri bawah. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
   button('Kembali', home);
 }
 function show(title: string, text: string, go: string) {
@@ -274,32 +274,33 @@ function radar() {
   const dot = (x: number, z: number, col: string, size = 6) => { c.fillStyle = col; c.fillRect(70 + x * k - size / 2, 135 + (z - 6) * k - size / 2, size, size); };
   if (mode === 'multi' && mp) {
     const M = mp, MPW = BABI_WORLD.MP, local = M.local, lx = local ? local.x : 0, lz = local ? local.z : 0;
-    const isPigLocal = !!local && local.role === 'babi';
     const isHunterLocal = M.role === 'hunter';
+    const pigTeamLocal = !isHunterLocal; // Tim Babi = Babi + Penjaga Lilin
     // hunters have a more restricted radar (less vision / more fog)
     const houseRange = isHunterLocal ? 18 : 27;
     const teamRange = isHunterLocal ? 11 : 18;
     for (const h of houses) if (Math.hypot(h.x - lx, h.z - lz) < houseRange) dot(h.x, h.z, h.done ? '#555' : '#ffd04a');
-    if (!isPigLocal) {
-      if (Math.hypot(MPW.candle.x - lx, MPW.candle.z - lz) < 30) dot(MPW.candle.x, MPW.candle.z, '#ff9a3d', 8);
-      for (let i = 0; i < MPW.oilSpots.length; i++) {
-        const s = MPW.oilSpots[i], active = M.oilActive[i] === undefined ? true : !!M.oilActive[i];
-        if (active && Math.hypot(s.x - lx, s.z - lz) < houseRange + 5) dot(s.x, s.z, '#7cffb2', 5);
-      }
-      for (const tr of M.traps) if (Math.hypot(tr[0] - lx, tr[1] - lz) < 20) dot(tr[0], tr[1], '#ffffff', 4);
+    if (Math.hypot(MPW.candle.x - lx, MPW.candle.z - lz) < 30) dot(MPW.candle.x, MPW.candle.z, '#ff9a3d', 8);
+    for (let i = 0; i < MPW.oilSpots.length; i++) {
+      const s = MPW.oilSpots[i], active = M.oilActive[i] === undefined ? true : !!M.oilActive[i];
+      if (active && Math.hypot(s.x - lx, s.z - lz) < houseRange + 5) dot(s.x, s.z, '#7cffb2', 5);
     }
+    for (const tr of M.traps) if (Math.hypot(tr[0] - lx, tr[1] - lz) < 20) dot(tr[0], tr[1], '#ffffff', 4);
     for (const p of M.players) {
       if (p === local) continue;
       const d = Math.hypot(p.x - lx, p.z - lz);
-      if (p.role === 'babi') {
-        if (isPigLocal) continue; // never reveal the pig to the good guys on radar
-      } else if (isPigLocal) {
-        if (M.frenzy || d < teamRange) dot(p.x, p.z, p.role === 'penjaga' ? '#ffd04a' : '#ff453a', 6);
-      } else if (d < teamRange) {
-        dot(p.x, p.z, p.role === 'penjaga' ? '#ffd04a' : '#7ec8ff', 6);
+      if (pigTeamLocal) {
+        if (p.role === 'hunter') {
+          // enemies for Tim Babi (frenzy reveals every hunter)
+          if (M.frenzy || d < teamRange) dot(p.x, p.z, '#ff453a', 6);
+        } else if (d < houseRange) {
+          dot(p.x, p.z, p.role === 'penjaga' ? '#ffd04a' : '#f2a6aa', 6); // Ally: Babi / Penjaga Lilin
+        }
+      } else if (p.role === 'hunter' && d < teamRange) {
+        dot(p.x, p.z, '#7ec8ff', 6); // teammates; pig & penjaga stay hidden from hunters
       }
     }
-    if (local) dot(local.x, local.z, isPigLocal ? '#f2a6aa' : '#ffffff', 6);
+    if (local) dot(local.x, local.z, local.role === 'babi' ? '#f2a6aa' : local.role === 'penjaga' ? '#ffd04a' : '#ffffff', 6);
     // mystic trace / salt trap ping (blurred red ghost)
     if (M.ping) {
       const px = 70 + M.ping.x * k, py = 135 + (M.ping.z - 6) * k, ph = (performance.now() % 700) / 700;
@@ -508,7 +509,8 @@ function makeKeeper(color: number) {
   cyl(0.04, 0.04, 0.26, dark, 0.43, 0.86, -0.12, g);
   ball(0.075, mat(0xffd27a, { emissive: 0xffb24a, emissiveIntensity: 2 }), 0.43, 1.02, -0.12, g);
   const glow = new THREE.PointLight(0xffb45a, 1.7, 6.5); glow.position.set(0.4, 1.1, -0.2); g.add(glow);
-  const cone = new THREE.Mesh(new THREE.CircleGeometry(BABI_WORLD.MP.keeperSight, 32), new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0.11, depthWrite: false, side: THREE.DoubleSide }));
+  // Penjaga Lilin is on the pig's team: this is only a decorative warm floor glow, no detection.
+  const cone = new THREE.Mesh(new THREE.CircleGeometry(1.25, 28), new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide }));
   cone.rotation.x = -Math.PI / 2; cone.position.y = 0.035; g.add(cone);
   return { g, legs: plLegs, cone };
 }
@@ -541,7 +543,7 @@ function mpClearUI() {
   const ab = document.getElementById('act'); if (ab) ab.classList.remove('cool');
   const db = document.getElementById('dash'); if (db) db.classList.remove('cool');
   candleHudEl.textContent = ''; candleHudEl.className = '';
-  pigCloak.visible = false;
+  pigCloak.visible = false; pig.visible = true;
   clearMPProps();
   clearMPLabels();
 }
@@ -555,7 +557,7 @@ function mpReset() {
 
 function mpMenu(status = '') {
   state = 'menu'; mode = 'single'; mpClearUI();
-  openScreen('sub', 'Multiplayer', '4 pemain: 1 Babi, 1 Penjaga Lilin, 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan & dash. Penjaga Lilin menjaga nyala lilin, menolak angin & mengisi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & mengambil minyak.');
+  openScreen('sub', 'Multiplayer', '4 pemain: Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan (tak terlihat Hunter) & dash. Penjaga Lilin satu tim dengan Babi: jaga nyala lilin di altar, teduhkan angin & isi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & mengambil minyak.');
   const form = el('div', 'mpform');
   const r1 = el('label', 'mprow', 'Nama', form);
   const nameIn = document.createElement('input'); nameIn.id = 'mpname'; nameIn.className = 'inp'; nameIn.maxLength = 16; nameIn.value = mpNameValue(); r1.appendChild(nameIn);
@@ -590,7 +592,7 @@ function mpConnect(url: string, name: string, action: 'queue' | 'create' | 'join
   ws.onopen = () => {
     opened = true; clearTimeout(timer); if (ws !== mpWs) return;
     ws.send(JSON.stringify(action === 'join' ? { t: 'join', name, code } : action === 'create' ? { t: 'create', name } : { t: 'queue', name }));
-    showMPWaiting(action === 'queue' ? 'Mencari lawan…' : action === 'create' ? 'Membuat room…' : 'Bergabung ke room ' + code + '…', action === 'queue' ? 'Matchmaking otomatis: 4 pemain = 1 Babi + 1 Penjaga Lilin + 2 Hunter.' : 'Menyambung ke server…');
+    showMPWaiting(action === 'queue' ? 'Mencari lawan…' : action === 'create' ? 'Membuat room…' : 'Bergabung ke room ' + code + '…', action === 'queue' ? 'Matchmaking otomatis: 4 pemain = Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.' : 'Menyambung ke server…');
   };
   ws.onmessage = (ev: MessageEvent) => { if (ws !== mpWs) return; let m: any; try { m = JSON.parse(String(ev.data)); } catch (_) { return; } handleMP(m); };
   ws.onclose = () => {
@@ -615,7 +617,7 @@ function showMPWaiting(title: string, text: string) {
 }
 function showMPQueue(count: number, needed: number) {
   openScreen('sub', 'Mencari lawan…', `Pemain di antrean: ${count}/${needed}.`);
-  const st = el('p', 'mpstatus', 'Matchmaking otomatis: 4 pemain = 1 Babi + 1 Penjaga Lilin + 2 Hunter.'); st.id = 'mpstatus';
+  const st = el('p', 'mpstatus', 'Matchmaking otomatis: 4 pemain = Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.'); st.id = 'mpstatus';
   button('Batal', () => { mpCloseSocket(); mpReset(); mpMenu(); });
 }
 function showMPRoom(m: any) {
@@ -662,7 +664,7 @@ function startMultiplayer(msg: any) {
   time = got = alarm = prog = peak = 0; spotted = false;
   camYaw = 0; camPitch = 0.25; camDist = 4.6; curDist = 4.6; drags.clear();
   pig.position.set(0, 0, 0); pig.rotation.y = 0; body.position.y = 0; body.rotation.z = 0;
-  pigCloak.visible = false;
+  pigCloak.visible = false; pig.visible = true;
   const M: MPSession = {
     ws: mpWs!, myId: msg.you.id, role: msg.you.role, slot: msg.you.slot, code: msg.code, level: msg.level,
     quota: msg.quota, duration: msg.duration, round: msg.round || 1,
@@ -694,11 +696,11 @@ function startMultiplayer(msg: any) {
   roleBadge.style.display = 'block';
   cdEl.style.display = 'flex';
   const cdText = M.role === 'babi' ? 'Kamu BABI — curi 5 rumah, sembunyi, tekan F untuk dash!'
-    : M.role === 'penjaga' ? 'Kamu PENJAGA LILIN — jaga nyala lilin di altar tengah kampung!'
+    : M.role === 'penjaga' ? 'Kamu PENJAGA LILIN (tim Babi) — jaga nyala lilin di altar tengah kampung!'
     : 'Kamu HUNTER — sorot Babi dengan senter & pasang jebakan garam!';
   $('cdrole').textContent = cdText + ` · Ronde ${M.round}`;
   $('actlabel').textContent = M.role === 'babi' ? 'Ngepet' : M.role === 'penjaga' ? 'Rawat' : 'Garam';
-  $('series').textContent = `Ronde ${M.round} · 🐷 ${M.score.babi} - ${M.score.hunter} 🔦`;
+  $('series').textContent = `Ronde ${M.round} · 🐷🕯️ ${M.score.babi} - ${M.score.hunter} 🔦`;
   $('hint').textContent = ''; $('alarm').style.width = '0%'; $('count').textContent = `Ngepet : 0 / ${M.quota}`; $('time').textContent = '00:00';
   buildMPProps();
   updateCandleHud(M);
@@ -750,15 +752,16 @@ function handleMPOver(m: any) {
   cdEl.style.display = 'none'; $('hint').textContent = '';
   if (m.score) M.score = { babi: m.score.babi || 0, hunter: m.score.hunter || 0 };
   if (m.round) M.round = m.round;
-  $('series').textContent = `Ronde ${M.round} · 🐷 ${M.score.babi} - ${M.score.hunter} 🔦`;
-  const myBabi = M.role === 'babi', won = (m.winner === 'babi') === myBabi;
-  const title = m.winner === 'babi' ? 'Babi Menang!' : 'Hunter Menang!';
+  $('series').textContent = `Ronde ${M.round} · 🐷🕯️ ${M.score.babi} - ${M.score.hunter} 🔦`;
+  // Tim Babi = Babi + Penjaga Lilin (the keeper is on the pig's team)
+  const onPigTeam = M.role === 'babi' || M.role === 'penjaga', won = (m.winner === 'babi') === onPigTeam;
+  const title = m.winner === 'babi' ? 'Babi & Penjaga Menang!' : 'Hunter Menang!';
   const final = !!m.final;
   openScreen('end', title, [
     m.reason || '',
     `Rumah dicuri: ${m.got}/${m.quota} · Waktu ${fmtTime(m.time || 0)}`,
     `${won ? 'Tim kamu menang! 🎉' : 'Tim kamu kalah.'} (Kamu ${roleNameId(M.role)})`,
-    `Skor seri — 🐷 Babi ${M.score.babi} : ${M.score.hunter} Hunter 🔦 (Ronde ${M.round})`
+    `Skor seri — Tim Babi ${M.score.babi} : ${M.score.hunter} Tim Hunter (Ronde ${M.round})`
   ].join('\n'));
   clearInterval(mpBreakTimer); mpBreakTimer = 0;
   if (final) {
@@ -842,11 +845,18 @@ function updateMP(dt: number) {
     if (dist > 0.02) p.walk += dt * 10;
     const movingRemote = dist > 0.02;
     p.legs.forEach((l: any, i: number) => (l.rotation.x = movingRemote ? Math.sin(p.walk + (i % 2) * Math.PI) * 0.6 : 0));
-    if (p.cone) p.cone.material.color.set(M.sight[p.slot] ? 0xff3b30 : p.role === 'penjaga' ? 0xffc46b : 0xffe08a);
+    if (p.cone) p.cone.material.color.set(p.role === 'penjaga' ? 0xffc46b : M.sight[p.slot] ? 0xff3b30 : 0xffe08a);
     if (p.label) p.label.visible = Math.hypot(p.x - me.x, p.z - me.z) < 10;
   }
-  if (!isPig && me.cone) me.cone.material.color.set(M.sight[me.slot] ? 0xff3b30 : isKeeper ? 0xffc46b : 0xffe08a);
-  pigCloak.visible = M.players.some(p => p.isPig && p.hidden);
+  if (!isPig && me.cone) me.cone.material.color.set(isKeeper ? 0xffc46b : M.sight[me.slot] ? 0xff3b30 : 0xffe08a);
+  // Shadow cloak: while active the pig is completely invisible to Hunters (world avatar hidden for them too).
+  if (M.role === 'hunter') {
+    const rp = M.players.find(p => p.isPig);
+    pig.visible = !(rp && rp.hidden); pigCloak.visible = false;
+  } else {
+    pig.visible = true;
+    pigCloak.visible = M.players.some(p => p.isPig && p.hidden);
+  }
 
   M.sendAcc += dt;
   if (M.sendAcc >= 0.05) {
@@ -879,11 +889,10 @@ function updateMP(dt: number) {
   } else if (isKeeper) {
     if (M.flame <= 0) {
       if (M.oil > 0) hint = nearCandle ? 'Tekan Rawat untuk menyalakan lilin!' : 'Lilin padam! Kembali ke altar!';
-      else hint = 'Lilin padam! Tunggu hunter antar minyak!';
+      else hint = 'Lilin padam! Tunggu minyak — hanya Penjaga yang bisa menyalakan!';
     } else if (M.gust) {
       hint = nearCandle && using ? 'Menahan angin — lilin aman…' : 'Angin kencang! Tahan Rawat di dekat lilin!';
-    } else if (selfSeen) hint = 'Babi ada di dekatmu!';
-    else if (M.oil <= 0) hint = 'Minyak habis — hunter harus cari minyak!';
+    } else if (M.oil <= 0) hint = 'Minyak habis — cari minyak untuk isi lilin!';
     else if (nearCandle && M.oil > 0 && M.flame < 90) hint = 'Tekan Rawat untuk isi minyak';
     else if (me.carry) hint = 'Antar minyak ke lilin!';
     else if (!nearCandle) hint = 'Jaga lilin di tengah kampung!';

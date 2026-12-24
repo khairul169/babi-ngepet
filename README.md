@@ -25,33 +25,36 @@ If you serve the client separately on localhost (e.g. `npx serve .` on port 3000
 
 ## Multiplayer
 
-**4 players per room:** 1 **Babi Ngepet**, 1 **Penjaga Lilin** (candle keeper), and 2 **Hunter** (warga/patroli).
+**4 players per room — two teams:**
+- **Tim Babi:** 1 **Babi Ngepet** (pig) + 1 **Penjaga Lilin** (candle keeper) — **same team / allies**.
+- **Tim Hunter:** 2 **Hunter**.
 
 - **Matchmaking**: "Cari Lawan (Matchmaking)" queues until 4 players are found. Private rooms: "Buat Room Privat" creates a 4-letter code; others join with it.
-- **Rounds / series**: every room is a series. The winner of each round scores a point for their side (`🐷 Babi` or `🔦 Hunter`). When a round ends, the result screen shows the series score, then the next round starts automatically after 6 seconds in the same room. Roles are re-randomized every round; the pig is never the same player twice in a row. No new matchmaking is needed between rounds. Leaving mid-series ends the series for everyone.
+- **Rounds / series**: every room is a series. The winner of each round scores a point for their team (`Tim Babi` or `Tim Hunter`). When a round ends, the result screen shows the series score, then the next round starts automatically after 6 seconds in the same room. Roles are re-randomized every round; the pig is never the same player twice in a row. No new matchmaking is needed between rounds. Leaving mid-series ends the series for everyone: a Hunter leaving awards the round to Tim Babi; Babi or Penjaga leaving awards it to Tim Hunter.
 - **Chat**: in-game chat box (bottom-left), visible during rounds and the result screen; messages are relayed within the room and tagged by role color.
 
 ### Roles & mechanics
 
-**🐷 Babi Ngepet (pig)**
+**🐷 Babi Ngepet (Tim Babi)**
 - Steal 5 houses by standing in the yellow circles and holding `Ngepet` (Space / button) for 3 seconds each, within 4 minutes.
 - **Dash** (`F` key / Dash button, 4s cooldown; 2.5s during frenzy): short burst of speed, can also be used while idle to dash toward your facing direction. Can't steal while dashing.
-- **Menyamar jadi bayangan**: stand still (not moving, not performing Ngepet) for ~1.1s to turn into a shadow — hunters can only spot you with their flashlight within 2.8 units (or point-blank under 1.2), instead of the normal 6.5. Moving or acting breaks the disguise.
+- **Menyamar jadi bayangan**: stand still (not moving, not performing Ngepet) for ~1.1s to turn into a shadow. While the cloak is active the pig is **completely invisible to Hunters**: no flashlight/cone detection, no proximity detection, no hearing, and the pig avatar is hidden from Hunter clients. Moving, performing Ngepet, or getting stunned breaks the disguise. Salt traps and mystic trace pings still reveal it (those are not hunter vision).
 - **Jejak mistis**: as you steal houses and time passes, your mystic trace rises. Above 45% trace the server periodically emits a blurred red ping on the hunters' radar and in the world for ~2.6s.
+- If the candle stays out for 10s → **FRENZY**: +25% speed, reduced dash cooldown, and the pig's radar reveals all Hunters everywhere. Relighting the candle ends frenzy.
 
-**🕯️ Penjaga Lilin (candle keeper — team anchor)**
+**🕯️ Penjaga Lilin (Tim Babi — ally of the pig)**
 - Guards the candle altar at the center of the village (near the entrance).
+- **Does not detect the pig and never adds alarm** — the lantern is just a warm decorative light; only Hunters' flashlights/noise raise the alarm. Penjaga wins when the pig steals 5 houses.
 - The flame burns continuously; **Angin kencang** (wind gust) events triple the burn rate unless the keeper is calming it.
 - Hold `Rawat` (Space / button) near the altar to **calm the candle** during gusts. Pressing `Rawat` with oil reserve > 0 while the flame is below 95 consumes 1 oil to refill/relight the candle (+45 flame).
-- **Oil loop**: only oil keeps the candle alive. Hunters (or the keeper) collect jerrycans at the 4 green-marked oil spots (respawn 15s) — carrying at most one — and deliver them to the altar to add to the shared reserve (max 4).
-- If the flame hits 0 and stays out for 10 seconds, the pig enters **FRENZY**: +25% speed, reduced dash cooldown, and the pig's radar reveals all Hunters everywhere. Relighting the candle ends frenzy.
-- The keeper also has a small lantern aura that detects the pig within 3.2 units (line of sight), and can hear running steps nearby.
+- **Only the Penjaga Lilin can relight or refuel the candle with oil — Hunters cannot relight it.**
+- **Oil loop**: jerrycans spawn at the 4 green-marked oil spots (15s respawn). Non-pig players pick one up on touch (HUD hint) and deliver it near the altar to add to the shared reserve (max 4). Delivering oil only fills the reserve; it never lights the flame by itself.
 
-**🔦 Hunter (2 players)**
-- Flashlight cone (range 6.5, aimed by the camera) raises the alarm while on the pig; proximity or running noise (within 6) also contributes. Alarm full = Hunters win; 5 stolen houses or timeout = Babi wins.
-- **Jebakan garam** (salt trap): press `Garam` (Space / button) to place a trap at your feet (7s cooldown, up to 6 active, lasts 25s). A pig stepping on it is stunned for 1.2s, takes +0.18 alarm, and is pinged to the team for 3s. Only Hunters can place traps.
-- **Oil runner**: walk over a glowing oil can to pick it up (HUD hint), then walk near the altar to deposit it automatically for the keeper.
-- **More limited vision / fog of war for hunters**: hunters get a much shorter 3D fog distance (near 4.5 / far 19 vs 9 / 32 for pig and keeper), a stronger vignette, a smaller radar reveal radius (house range 18 vs 27, teammate range 11 vs 18), and the pig never appears on their radar except via trace/trap pings. Nametags are hidden for the pig and only show up close for teammates (occluded by walls).
+**🔦 Hunter (2 players, Tim Hunter)**
+- Flashlight cone (range 6.5, aimed by the camera) raises the alarm while on the pig; running noise within 6 also contributes. Alarm full = Tim Hunter wins; 5 stolen houses or timeout = Tim Babi wins.
+- **Jebakan garam** (salt trap): press `Garam` (Space / button) to place a trap at your feet (7s cooldown, up to 6 active, lasts 25s). A pig stepping on it is stunned for 1.2s, breaks its shadow cloak, takes +0.18 alarm, and is pinged to the team for 3s. Only Hunters can place traps.
+- **Oil runner**: can carry oil cans to the altar reserve, but cannot relight the candle.
+- **Reduced vision / more fog of war for hunters**: hunters get a much shorter 3D fog distance (near 4.5 / far 19 vs 9 / 32 for Tim Babi), a stronger vignette, a smaller radar reveal radius (house range 18 vs 27, teammate range 11 vs 18). Pig and Penjaga never appear on hunter radar except via trace/trap pings. Nametags are hidden for the pig and only show up close for teammates (occluded by walls).
 
 ### Controls
 
@@ -98,7 +101,7 @@ Resolution order: `?ws=` query → `MP_PROD_WS_URL` → `localStorage` → local
 
 - Client → server: `queue`, `create`, `join`, `leave`, `input`, `chat`, `ping`. Inputs carry `x, z, r, a (act), run, d (pig dash request)`.
 - Server → client: `queued`, `room`, `start`, `snap`, `over`, `cancelled`, `chat`, `trap`, `error`, `pong`.
-- Snapshots carry positions/roles, per-slot act/run/carry/hidden/stun, stolen houses, alarm, per-player sight/hear flags, candle flame, oil reserve, oil-spot availability, gust state, frenzy, trace, traps and ping position.
+- Snapshots carry positions/roles, per-slot act/run/carry/hidden/stun, stolen houses, alarm, per-player sight/hear flags (hunters only), candle flame, oil reserve, oil-spot availability, gust state, frenzy, trace, traps and ping position.
 - The server is authoritative for round rules: steal progress, alarm, line-of-sight raycasts against the shared deterministic layout (`js/layout.js` — used by both the browser renderer and Node), candle/oil/gust/frenzy, salt traps, dash/stun speed caps, scoring, round transitions and role randomization.
 
 ## Build (TypeScript → js/game.js)

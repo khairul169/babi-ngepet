@@ -37,8 +37,7 @@ const ALARM_DECAY = 0.32;
 const SIGHT_RANGE = 6.5;
 const SIGHT_COS = Math.cos(0.55);
 const NEAR_SIGHT = 1.2;
-const HIDDEN_RANGE = 2.8;      // pig is hard to spot while disguised as a shadow
-const CLOAK_DELAY = 1.1;       // seconds standing still before disguising
+const CLOAK_DELAY = 1.1;       // seconds standing still before disguising as a shadow (then invisible to hunters)
 const HEAR_RANGE = 6;
 const NEAR_DIST = 1.3;
 const STEAL_SECONDS = 3;
@@ -313,11 +312,12 @@ function leaveRoom(player) {
     return;
   }
   if (room.status === 'playing') {
-    // leaver forfeits the round & the series can't continue with 3 players
+    // leaver forfeits the round for their team & the series can't continue with 3 players
+    // (Penjaga Lilin is on the pig's team, so only a Hunter leaving awards the point to Babi)
     const i = room.players.indexOf(player);
     if (i >= 0) room.players.splice(i, 1);
     player.role = null; player.slot = -1;
-    endRound(room, wasRole === 'babi' ? 'hunter' : 'babi', `${name} (${roleLabel(wasRole)}) keluar — seri selesai.`, true);
+    endRound(room, wasRole === 'hunter' ? 'babi' : 'hunter', `${name} (${roleLabel(wasRole)}) keluar — seri selesai.`, true);
     return;
   }
   if (room.status === 'roundover') {
@@ -496,9 +496,9 @@ setInterval(() => {
     // ---- oil pickups respawn ----
     for (const s of room.oilSpots) if (!s.active && t >= s.respawnAt) s.active = true;
 
-    // ---- candle tending (Penjaga Lilin) ----
-    const keeperCalming = !!(keeper && keeper.act && nearCandle(keeper, MP.candleRadius));
-    if (keeper && keeper.act && !keeper.actPrev && nearCandle(keeper, MP.candleRadius) && room.oil > 0 && room.flame < 95) {
+    // ---- candle tending (Penjaga Lilin only — only the keeper may spend oil to relight/refuel) ----
+    const keeperCalming = !!(keeper && keeper.role === 'penjaga' && keeper.act && nearCandle(keeper, MP.candleRadius));
+    if (keeper && keeper.role === 'penjaga' && keeper.act && !keeper.actPrev && nearCandle(keeper, MP.candleRadius) && room.oil > 0 && room.flame < 95) {
       room.oil--;
       room.flame = Math.min(CANDLE_MAX, room.flame + OIL_FLAME);
       if (room.flame > 0) { room.candleOutSince = 0; room.frenzy = false; }
@@ -576,26 +576,22 @@ setInterval(() => {
     }
     if (room.ping && t >= room.ping.until) room.ping = null;
 
-    // ---- sight & hearing (per-player intel) ----
+    // ---- sight & hearing: only Hunters detect the pig (the Penjaga Lilin is on the pig's team) ----
     const sight = [0, 0, 0, 0], hear = [0, 0, 0, 0];
     let seen = false, heard = false;
     for (const h of room.players) {
-      if (h.role === 'babi') continue;
+      if (h.role !== 'hunter') continue;
       const dx = pig.x - h.x, dz = pig.z - h.z, d = Math.hypot(dx, dz);
       let s = false;
-      if (h.role === 'hunter') {
-        // shadow cloak: hunters must be right next to the pig (or shine the flashlight at it within 2.8)
-        const range = pig.hidden ? HIDDEN_RANGE : SIGHT_RANGE;
+      // Shadow cloak: while active the pig is completely invisible to hunters (no sight, no proximity sense).
+      if (!pig.hidden) {
         if (d < NEAR_SIGHT) s = true;
-        else if (d <= range) {
+        else if (d <= SIGHT_RANGE) {
           const dot = (-Math.sin(h.r) * dx - Math.cos(h.r) * dz) / (d || 1);
           if (dot >= SIGHT_COS && clearLos(room.layout.solids, h.x, h.z, pig.x, pig.z)) s = true;
         }
-      } else if (h.role === 'penjaga') {
-        // candle keeper's lantern ward aura (all around, blocked by walls)
-        if (d <= MP.keeperSight && clearLos(room.layout.solids, h.x, h.z, pig.x, pig.z)) s = true;
       }
-      const hrd = !!(pig.run && pig.moving && d < HEAR_RANGE);
+      const hrd = !pig.hidden && !!(pig.run && pig.moving && d < HEAR_RANGE);
       sight[h.slot] = s ? 1 : 0;
       hear[h.slot] = hrd ? 1 : 0;
       if (s) seen = true;
