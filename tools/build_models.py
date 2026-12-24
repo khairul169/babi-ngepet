@@ -3,10 +3,14 @@
 Outputs (committed, mobile friendly):
   assets/models/pig.glb       ~4.2k tris, 512px WebP textures, 17 joints, clips: Idle / Walk / Run / Act
   assets/models/villager.glb  ~3.3k tris, 512px WebP textures, 23 joints, clips: Idle / Walk / Run
+  assets/models/house.glb     ~3.5k tris, 512px WebP textures, static village house mesh
+  assets/models/tree.glb      ~0.8k tris, 256px WebP RGBA cutout foliage, static tree (Tree 1)
 
-Sources (not committed, place them next to the outputs):
-  assets/models/babi_ngepet_pig_asset.glb          (raw Meshy pig)
-  assets/models/villager_character_asset.glb       (raw Meshy villager)
+Sources (not committed; kept in assets/models/src/):
+  assets/models/src/babi_ngepet_pig_asset.glb          (raw Meshy pig)
+  assets/models/src/villager_character_asset.glb       (raw Meshy villager)
+  assets/models/src/village_house_asset.glb            (raw Meshy house)
+  assets/models/src/tree_low_poly_lowpoly.glb          ("Tree low poly lowpoly" by 00amza, CC-BY-4.0, Sketchfab)
   Universal Animation Library (Quaternius, CC0)     UAL1_Standard.glb
     https://github.com/NafisRayan/Animate-Rigged-Humanoid-No-Blender
     -> "Universal Animation Library[Standard]/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb"
@@ -14,7 +18,7 @@ Sources (not committed, place them next to the outputs):
     villager skeleton; no mannequin mesh or other clips are included in the output.
 
 Usage:
-  blender -b --factory-startup --python tools/build_models.py -- --ual /path/to/UAL1_Standard.glb [--only villager|pig]
+  blender -b --factory-startup --python tools/build_models.py -- --ual /path/to/UAL1_Standard.glb [--only all|both|villager|pig|house|tree]
 """
 import bpy
 import bmesh
@@ -28,6 +32,15 @@ from mathutils import Vector, Quaternion, Matrix
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(ROOT, 'assets', 'models')
+SRC_DIR = os.path.join(MODELS, 'src')
+
+
+def source_path(name):
+    """Raw source GLBs live in assets/models/src/ (gitignored); fall back to assets/models/."""
+    p = os.path.join(SRC_DIR, name)
+    return p if os.path.exists(p) else os.path.join(MODELS, name)
+
+
 TEX_SIZE = 512
 FPS = 24
 
@@ -560,7 +573,7 @@ def retarget_villager(arm, ual_path):
 def build_villager(ual_path):
     log('=== build villager ===')
     sc = reset_scene()
-    src = os.path.join(MODELS, 'villager_character_asset.glb')
+    src = source_path('villager_character_asset.glb')
     objs = import_glb(src)
     meshes = [o for o in objs if o.type == 'MESH']
     obj = max(meshes, key=lambda o: len(o.data.vertices))
@@ -877,7 +890,7 @@ def build_pig_actions(arm):
 def build_pig():
     log('=== build pig ===')
     sc = reset_scene()
-    src = os.path.join(MODELS, 'babi_ngepet_pig_asset.glb')
+    src = source_path('babi_ngepet_pig_asset.glb')
     objs = import_glb(src)
     meshes = [o for o in objs if o.type == 'MESH']
     obj = max(meshes, key=lambda o: len(o.data.vertices))
@@ -941,6 +954,160 @@ def export_glb(arm, obj, out_path):
     log(f'exported {out_path} ({os.path.getsize(out_path) / 1024:.1f} KB) in {time.time() - t0:.1f}s')
 
 
+def export_static_glb(obj, out_path, quality=78, alpha=False):
+    """Export a single static mesh (house / tree) as a compact GLB with 512px (or source-size) WebP basecolor."""
+    bpy.context.scene.frame_set(0)
+    bpy.ops.object.select_all(action='DESELECT')
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.export_scene.gltf(
+        filepath=out_path,
+        export_format='GLB',
+        use_selection=True,
+        export_yup=True,
+        export_apply=True,
+        export_texcoords=True,
+        export_normals=True,
+        export_tangents=False,
+        export_materials='EXPORT',
+        export_image_format='WEBP',
+        export_image_quality=quality,
+        export_jpeg_quality=quality,
+        export_skins=False,
+        export_morph=False,
+        export_animations=False,
+        export_cameras=False,
+        export_lights=False,
+        export_extras=False,
+    )
+    log(f'exported {out_path} ({os.path.getsize(out_path) / 1024:.1f} KB)')
+
+
+def patch_glb_alpha_mask(path, cutoff=0.4):
+    """Ensure the (single-material) static GLB uses alphaTest cutout (MASK) for tree leaves."""
+    import struct as _struct
+    import json as _json
+    b = open(path, 'rb').read()
+    jl = _struct.unpack_from('<I', b, 12)[0]
+    j = _json.loads(b[20:20 + jl].decode('utf-8'))
+    bin_chunk = b[20 + jl + 8:]
+    for m in j.get('materials', []):
+        m['alphaMode'] = 'MASK'
+        m['alphaCutoff'] = cutoff
+        m['doubleSided'] = True
+        pbr = m.setdefault('pbrMetallicRoughness', {})
+        pbr['baseColorFactor'] = [1.0, 1.0, 1.0, 1.0]
+        pbr['metallicFactor'] = 0.0
+        pbr['roughnessFactor'] = 0.85
+        m.pop('extensions', None)
+    js = _json.dumps(j, separators=(',', ':')).encode('utf-8')
+    js += b' ' * ((4 - len(js) % 4) % 4)
+    bin_pad = b'\x00' * ((4 - len(bin_chunk) % 4) % 4)
+    total = 12 + 8 + len(js) + 8 + len(bin_chunk) + len(bin_pad)
+    out = bytearray()
+    out += _struct.pack('<III', 0x46546C67, 2, total)
+    out += _struct.pack('<II', len(js), 0x4E4F534A) + js
+    out += _struct.pack('<II', len(bin_chunk) + len(bin_pad), 0x004E4942) + bin_chunk + bin_pad
+    open(path, 'wb').write(bytes(out))
+
+
+def build_house():
+    """Static village house mesh: weld, decimate ~13k -> ~3.5k tris, 512px WebP basecolor + normal."""
+    log('=== build house ===')
+    sc = reset_scene()
+    src = source_path('village_house_asset.glb')
+    objs = import_glb(src)
+    meshes = [o for o in objs if o.type == 'MESH']
+    obj = max(meshes, key=lambda o: len(o.data.vertices))
+    for o in objs:
+        if o is not obj and o.type == 'MESH':
+            bpy.data.objects.remove(o, do_unlink=True)
+    log('raw house:', obj.name, 'verts', len(obj.data.vertices), 'polys', len(obj.data.polygons))
+    me = prep_mesh(obj, merge_dist=0.0008, ratio=0.27)
+    optimize_material(obj, 'basecolor', 'normal', roughness=0.85)
+    xs = [v.co.x for v in me.vertices]
+    ys = [v.co.y for v in me.vertices]
+    zs = [v.co.z for v in me.vertices]
+    log('house bbox', [round(min(xs), 3), round(max(xs), 3)], [round(min(ys), 3), round(max(ys), 3)], [round(min(zs), 3), round(max(zs), 3)])
+    export_static_glb(obj, os.path.join(MODELS, 'house.glb'))
+    return obj
+
+
+def build_tree():
+    """Tree low poly (Sketchfab 'Tree low poly lowpoly' by 00amza, CC-BY-4.0): keep Tree 1 only, normalize to
+    height 1.0 with trunk base at the origin (scale in game), alpha-cutout WebP leaves texture."""
+    log('=== build tree ===')
+    sc = reset_scene()
+    src = source_path('tree_low_poly_lowpoly.glb')
+    objs = import_glb(src)
+    meshes = [o for o in objs if o.type == 'MESH']
+    obj = next((o for o in meshes if 'Tree 1' in o.name), min(meshes, key=lambda o: o.name))
+    for o in list(bpy.context.scene.objects):
+        if o is not obj:
+            bpy.data.objects.remove(o, do_unlink=True)
+    bpy.ops.object.select_all(action='DESELECT')
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.parent_clear(type='CLEAR_KEEP_TRANSFORM')
+    apply_transforms(obj)
+    me = obj.data
+    for p in me.polygons:
+        p.use_smooth = True
+    xs = [v.co.x for v in me.vertices]
+    ys = [v.co.y for v in me.vertices]
+    zs = [v.co.z for v in me.vertices]
+    minz, maxz = min(zs), max(zs)
+    h = maxz - minz
+    cut = minz + h * 0.04
+    base = [v.co for v in me.vertices if v.co.z <= cut]
+    cx = sum(v.x for v in base) / len(base)
+    cy = sum(v.y for v in base) / len(base)
+    log('raw tree:', obj.name, 'verts', len(me.vertices), 'tris', len(me.polygons), 'height', round(h, 2))
+    # normalize: trunk base center -> origin, height -> 1.0 (Blender Z-up -> glTF Y-up on export)
+    me.transform(Matrix.Translation(Vector((-cx, -cy, -minz))))
+    me.transform(Matrix.Scale(1.0 / h, 4))
+    me.update()
+    # cutout foliage material: base color texture + alpha -> Principled, dithered
+    mat = me.materials[0]
+    img = None
+    for n in mat.node_tree.nodes:
+        if n.type == 'TEX_IMAGE' and n.image:
+            img = n.image
+            break
+    if img is None:
+        raise RuntimeError('tree texture not found')
+    if img.size[0] != 256 or img.size[1] != 256:
+        img.scale(256, 256)
+    try:
+        img.pack()
+    except Exception:
+        pass
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new('ShaderNodeOutputMaterial')
+    bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled')
+    nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
+    tex = nt.nodes.new('ShaderNodeTexImage')
+    tex.image = img
+    tex.image.colorspace_settings.name = 'sRGB'
+    nt.links.new(tex.outputs['Color'], bsdf.inputs['Base Color'])
+    nt.links.new(tex.outputs['Alpha'], bsdf.inputs['Alpha'])
+    bsdf.inputs['Metallic'].default_value = 0.0
+    bsdf.inputs['Roughness'].default_value = 0.85
+    for attr, val in (('surface_render_method', 'DITHERED'), ('blend_method', 'CLIP')):
+        try:
+            setattr(mat, attr, val)
+        except Exception:
+            pass
+    mat.use_backface_culling = False
+    out_path = os.path.join(MODELS, 'tree.glb')
+    export_static_glb(obj, out_path, quality=85, alpha=True)
+    patch_glb_alpha_mask(out_path, cutoff=0.4)
+    log(f'patched alpha MASK on {out_path} ({os.path.getsize(out_path) / 1024:.1f} KB)')
+    return obj
+
+
 def main():
     argv = sys.argv
     if '--' in argv:
@@ -949,12 +1116,16 @@ def main():
         argv = []
     ap = argparse.ArgumentParser()
     ap.add_argument('--ual', default=os.path.join(os.environ.get('TEMP', ''), 'opencode', 'UAL1_Standard.glb'))
-    ap.add_argument('--only', default='both', choices=['both', 'villager', 'pig'])
+    ap.add_argument('--only', default='all', choices=['all', 'both', 'house', 'tree', 'villager', 'pig'])
     args = ap.parse_args(argv)
-    if args.only in ('both', 'villager'):
+    if args.only in ('all', 'both', 'villager'):
         build_villager(args.ual)
-    if args.only in ('both', 'pig'):
+    if args.only in ('all', 'both', 'pig'):
         build_pig()
+    if args.only in ('all', 'house'):
+        build_house()
+    if args.only in ('all', 'tree'):
+        build_tree()
     log('DONE')
 
 

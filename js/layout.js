@@ -17,10 +17,12 @@
     var bounds = { x: L.cols * 7, z: -24 - L.rows * 14 };
     var solids = [], houses = [], features = [], boundary = [], grass = [];
     function addHouse(worldX, worldZ, rot, mat, markY) {
-      var side = Math.abs(rot) > 1;
-      solids.push({ x: worldX, z: worldZ, w: side ? 3.4 : 4.4, d: side ? 4.4 : 3.4 });
-      var mx = worldX + Math.sin(rot) * 2.5 - Math.cos(rot) * 1;
-      var mz = worldZ + Math.cos(rot) * 2.5 + Math.sin(rot) * 1;
+      // house.glb is rendered at 6.5x: walls + veranda footprint is ~5.1 m square (centered), roof overhang ~6.5 m.
+      solids.push({ x: worldX, z: worldZ, w: 5.1, d: 5.1 });
+      // Steal mark just in front of the veranda / roof drip line (house-local offset x=-1.15, z=+3.75).
+      var offX = -1.15, offZ = 3.75;
+      var mx = worldX + Math.sin(rot) * offZ + Math.cos(rot) * offX;
+      var mz = worldZ + Math.cos(rot) * offZ - Math.sin(rot) * offX;
       houses.push({ x: mx, z: mz, markX: mx, markY: markY, markZ: mz, hx: worldX, hz: worldZ, rot: rot, mat: mat });
     }
     function addGarden(ox, oz) {
@@ -28,9 +30,9 @@
       features.push({ t: 'garden', ox: ox, oz: oz });
     }
     function addPorch(ox, oz, mat) {
-      // porchHouse(): house(7.2, -4, -PI/2) + pillar solid (3.25, -2.6, .5, .5), mark raised to y=0.34
-      addHouse(ox + 7.2, oz - 4, -Math.PI / 2, mat || 'cream', 0.34);
-      solids.push({ x: ox + 3.25, z: oz - 2.6, w: 0.5, d: 0.5 });
+      // porchHouse(): cream house (7.2, -4, -PI/2) using the real house GLB (it has its own veranda);
+      // the steal mark sits just in front of the veranda on the ground.
+      addHouse(ox + 7.2, oz - 4, -Math.PI / 2, mat || 'cream', 0.06);
       features.push({ t: 'porchHouse', ox: ox, oz: oz });
     }
 

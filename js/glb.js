@@ -127,8 +127,11 @@
       geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       if (attrs.NORMAL !== undefined) geometry.setAttribute('normal', new THREE.BufferAttribute(readAccessor(json, bin, attrs.NORMAL), 3));
       if (attrs.TEXCOORD_0 !== undefined) geometry.setAttribute('uv', new THREE.BufferAttribute(readAccessor(json, bin, attrs.TEXCOORD_0), 2));
-      geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(readAccessor(json, bin, attrs.JOINTS_0), 4));
-      geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(readAccessor(json, bin, attrs.WEIGHTS_0), 4));
+      var isSkinned = attrs.JOINTS_0 !== undefined && attrs.WEIGHTS_0 !== undefined;
+      if (isSkinned) {
+        geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(readAccessor(json, bin, attrs.JOINTS_0), 4));
+        geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(readAccessor(json, bin, attrs.WEIGHTS_0), 4));
+      }
       var idx = readAccessor(json, bin, prim.indices);
       geometry.setIndex(new THREE.BufferAttribute(idx, 1));
       var min = json.accessors[attrs.POSITION].min || [-0.5, -0.5, -0.5];
@@ -136,12 +139,12 @@
       geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, (min[1] + max[1]) / 2, 0), Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]) * 0.75);
       geometry.userData.shared = true;
 
-      var skin = json.skins[0];
+      var skin = isSkinned ? (json.skins && json.skins[0]) : null;
       var jointSet = {};
-      for (var ji = 0; ji < skin.joints.length; ji++) jointSet[skin.joints[ji]] = true;
-      var ibmRaw = readAccessor(json, bin, skin.inverseBindMatrices);
+      if (skin) for (var ji = 0; ji < skin.joints.length; ji++) jointSet[skin.joints[ji]] = true;
+      var ibmRaw = skin ? readAccessor(json, bin, skin.inverseBindMatrices) : null;
       var baseInverses = [];
-      for (var bi = 0; bi < skin.joints.length; bi++) baseInverses.push(new THREE.Matrix4().fromArray(ibmRaw, bi * 16));
+      if (skin) for (var bi = 0; bi < skin.joints.length; bi++) baseInverses.push(new THREE.Matrix4().fromArray(ibmRaw, bi * 16));
 
       var meshNodeIndex = -1;
       for (var ni = 0; ni < json.nodes.length; ni++) if (json.nodes[ni].mesh !== undefined) { meshNodeIndex = ni; break; }
@@ -174,8 +177,19 @@
       baseMat.name = md.name || ('mat_' + url);
       baseMat.metalness = pbr.metallicFactor !== undefined ? pbr.metallicFactor : 1;
       baseMat.roughness = pbr.roughnessFactor !== undefined ? pbr.roughnessFactor : 1;
-      if (pbr.baseColorFactor) baseMat.color.fromArray(pbr.baseColorFactor);
+      if (pbr.baseColorFactor) {
+        baseMat.color.fromArray(pbr.baseColorFactor);
+        if (pbr.baseColorFactor.length > 3) baseMat.opacity = pbr.baseColorFactor[3];
+      }
       baseMat.side = md.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+      // Foliage cutout: MASK -> alphaTest (cheap, no sorting); BLEND -> transparent.
+      if (md.alphaMode === 'MASK') {
+        baseMat.alphaTest = md.alphaCutoff !== undefined ? md.alphaCutoff : 0.5;
+        baseMat.transparent = false;
+      } else if (md.alphaMode === 'BLEND') {
+        baseMat.transparent = true;
+        baseMat.depthWrite = false;
+      }
       baseMat.userData.shared = true;
       var texPromises = [];
       if (pbr.baseColorTexture) {
@@ -217,19 +231,35 @@
             root.add(top);
           }
           var bones = [];
-          for (var j = 0; j < skin.joints.length; j++) bones.push(objects[skin.joints[j]]);
+          if (skin) for (var j = 0; j < skin.joints.length; j++) bones.push(objects[skin.joints[j]]);
           var inv = [];
-          for (var q = 0; q < baseInverses.length; q++) inv.push(baseInverses[q].clone());
-          var skeleton = new THREE.Skeleton(bones, inv);
+          if (skin) for (var q = 0; q < baseInverses.length; q++) inv.push(baseInverses[q].clone());
+          var skeleton = skin ? new THREE.Skeleton(bones, inv) : null;
           var material = baseMat.clone();
           material.userData.shared = false;
-          var mesh = new THREE.SkinnedMesh(geometry, material);
-          mesh.name = meshDef.name || 'SkinnedMesh';
+          var mesh;
+          if (skin) {
+            mesh = new THREE.SkinnedMesh(geometry, material);
+            mesh.frustumCulled = false;
+          } else {
+            mesh = new THREE.Mesh(geometry, material);
+            var mn = json.nodes[meshNodeIndex];
+            if (mn) {
+              if (mn.matrix) {
+                var mm = new THREE.Matrix4().fromArray(mn.matrix);
+                mm.decompose(mesh.position, mesh.quaternion, mesh.scale);
+              } else {
+                if (mn.translation) mesh.position.fromArray(mn.translation);
+                if (mn.rotation) mesh.quaternion.fromArray(mn.rotation);
+                if (mn.scale) mesh.scale.fromArray(mn.scale);
+              }
+            }
+          }
+          mesh.name = meshDef.name || (skin ? 'SkinnedMesh' : 'Mesh');
           mesh.castShadow = true;
           mesh.receiveShadow = true;
-          mesh.frustumCulled = false;
           root.add(mesh);
-          mesh.bind(skeleton, new THREE.Matrix4());
+          if (skin) mesh.bind(skeleton, new THREE.Matrix4());
           var mixer = new THREE.AnimationMixer(root);
           var actions = {};
           for (var c = 0; c < clips.length; c++) {

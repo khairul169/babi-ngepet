@@ -9,7 +9,7 @@ type Guard = { g: any; rig: any; cone: any; path: number[][]; i: number; wait: n
 type House = { x: number; z: number; mark: any; done: boolean };
 
 const R = new THREE.WebGLRenderer({ antialias: true });
-R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true;
+R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
 R.outputEncoding = THREE.sRGBEncoding; document.body.prepend(R.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x111c3a); scene.fog = new THREE.Fog(0x111c3a, 20, 55);
@@ -20,7 +20,11 @@ addEventListener('resize', resize); resize();
 scene.add(new THREE.HemisphereLight(0x7f95d0, 0x2a2118, 0.65));
 const sun = new THREE.DirectionalLight(0x9db4ff, 0.7); sun.position.set(-8, 16, 4); sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25 }); scene.add(sun);
+Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25 });
+// Kill shadow acne on curved/skinned surfaces (diagonal banding on the pig & villagers):
+// normal bias offsets samples along the surface normal, depth bias handles grazing angles.
+sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.06; sun.shadow.radius = 1.5;
+scene.add(sun);
 
 const loader = new THREE.TextureLoader();
 function tex(name: string, rx = 1, ry = 1) {
@@ -53,24 +57,26 @@ const solids: Box[] = [], houses: House[] = [];
 const solid = (x: number, z: number, w: number, d: number) => solids.push({ x: x + OX, z: z + OZ, w, d });
 function glow(color: number, x: number, y: number, z: number, i = 1, dist = 8) { const l = new THREE.PointLight(color, i, dist); l.position.set(x, y, z); root.add(l); }
 
-function tiles(g: any, s: number) {
-  const geo = new THREE.CylinderGeometry(0.11, 0.13, 0.36, 8, 1, true, -Math.PI / 2, Math.PI); geo.rotateX(Math.PI / 2);
-  const im = new THREE.InstancedMesh(geo, roofM, 22 * 7), o = new THREE.Object3D(), col = new THREE.Color();
-  for (let i = 0; i < 154; i++) { const c = i % 22, r = Math.floor(i / 22), d = 0.18 + r * 0.32; o.position.set(-2.5 + c * 0.238, 3.99 - d * 0.497, s * d * 0.868); o.rotation.x = s * 0.48; o.updateMatrix(); im.setMatrixAt(i, o.matrix); im.setColorAt(i, col.setScalar(0.75 + Math.random() * 0.3)); }
-  im.castShadow = true; g.add(im);
-}
 function house(x: number, z: number, rot: number, m: any) {
+  // Real village house GLB (front porch faces local +Z, same as the old procedural doors/windows).
   const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rot; root.add(g);
-  box(4.4, 2.8, 3.4, m, 0, 1.4, 0, g);
-  for (const s of [-1, 1]) { const r = box(5.2, 0.12, 2.4, roofM, 0, 3.35, s * 1.02, g); r.rotation.x = s * 0.52; tiles(g, s); }
-  for (const x of [-1.5, -0.5]) box(0.08, 1.9, 0.14, wood, x, 0.95, 1.74, g);
-  for (const y of [1.08, 1.6, 2.12]) box(1.12, 0.07, 0.14, wood, 0.9, y, 1.76, g);
-  for (const x of [0.37, 1.43]) box(0.07, 1.1, 0.14, wood, x, 1.6, 1.76, g);
-  box(4.5, 0.25, 3.5, wallM, 0, 0.12, 0, g);
-  box(5.2, 0.14, 0.18, wood, 0, 3.94, 0, g);
-  box(0.9, 1.8, 0.08, wood, -1, 0.9, 1.73, g);
-  box(1, 1, 0.08, wood, 0.9, 1.6, 1.73, g); box(0.8, 0.8, 0.1, mat(0x3a2a10, { emissive: 0x6a4a18 }), 0.9, 1.6, 1.74, g);
-  box(0.06, 0.8, 0.12, wood, 0.9, 1.6, 1.76, g);
+  if (!HOUSE_MODEL) return;
+  const h = HOUSE_MODEL.spawn();
+  h.root.scale.setScalar(HOUSE_SCALE);
+  // Center the model's walls/veranda (lower footprint) on the house origin and put its base on the ground.
+  h.root.position.set(HOUSE_OFF_X, -HOUSE_MODEL.bounds.min[1] * HOUSE_SCALE, HOUSE_OFF_Z);
+  if (m === creamM) h.material.color.set(0xfff0da); // warm cream variant
+  g.add(h.root);
+}
+function addTree(x: number, z: number, height: number, rot = 0) {
+  // tree.glb (Tree 1 from tree_low_poly_lowpoly.glb): normalized to height 1.0, trunk base at y=0.
+  if (!TREE_MODEL) return null;
+  const t = TREE_MODEL.spawn();
+  t.root.position.set(x, 0, z);
+  t.root.rotation.y = rot;
+  t.root.scale.setScalar(height);
+  root.add(t.root);
+  return t;
 }
 const leafM = new THREE.MeshStandardMaterial({ map: loader.load('assets/textures/leaf.png'), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.7 });
 leafM.map.encoding = THREE.sRGBEncoding;
@@ -82,34 +88,30 @@ function leaves(x: number, y: number, z: number, n: number, len: number) {
   }
 }
 function porchHouse() {
-house(7.2, -4, -Math.PI / 2, creamM);
-// porch with pillar, step, bench, barrel
-box(2.6, 0.3, 6, wallM, 4.3, 0.15, -4);
-box(0.4, 4, 0.4, wallM, 3.25, 2, -2.6); box(0.52, 0.2, 0.52, wallM, 3.25, 1.4, -2.6);
-const eave = box(3, 0.12, 6.4, roofM, 4.2, 3.75, -4); eave.rotation.z = 0.25;
-for (let i = 0; i < 9; i++) box(2.8, 0.1, 0.1, wood, 4.2, 3.6, -1 - i * 0.75).rotation.z = 0.25;
-for (const y of [0.75, 1.05, 1.3]) box(0.1, 0.12, 1.8, wood, 5.15, y, -3.8);
-for (const z of [-3, -4.6]) box(0.6, 0.6, 0.1, wood, 4.9, 0.6, z);
-cyl(0.24, 0.2, 0.75, wood, 3.9, 0.68, -3); glow(0xffb45a, 4.2, 2.6, -2.6, 1.3, 7);
-
+  // Landmark cream house: the GLB model already has a veranda/porch; add a plant pot + warm lantern glow.
+  house(7.2, -4, -Math.PI / 2, creamM);
+  cyl(0.26, 0.2, 0.46, mat(0x2f3a2c), 4.2, 0.23, -1.9);
+  leaves(4.2, 0.54, -1.9, 8, 0.9);
+  glow(0xffb45a, 4.0, 2.6, -4, 1.25, 9.5);
 }
 function shedHouse() {
-house(-1.6, -14, 0, wallM);
-box(3.8, 0.06, 1.7, mat(0x8190ad, { metalness: 0.4 }), -1.2, 2.45, -11.6).rotation.x = 0.2;
-for (const x of [-3, 0.7]) cyl(0.07, 0.07, 2.4, wood, x, 1.2, -10.9);
-const chrome = mat(0xaab0bb, { metalness: 0.8, roughness: 0.3 }), paint = mat(0x141a3a, { metalness: 0.6, roughness: 0.25 });
-for (const x of [-1.55, -0.15]) { mesh(new THREE.TorusGeometry(0.31, 0.085, 12, 32), dark, x, 0.4, -11.6); for (let i = 0; i < 5; i++) cyl(0.012, 0.012, 0.56, chrome, x, 0.4, -11.6).rotation.z = i * Math.PI / 5; tube([[x - 0.36, 0.55, -11.6], [x, 0.83, -11.6], [x + 0.36, 0.55, -11.6]], 0.05, paint); }
-ball(0.3, paint, -0.95, 0.72, -11.6, root, [1.5, 0.75, 0.6]); ball(0.2, chrome, -0.85, 0.45, -11.6, root, [1.4, 0.9, 0.7]); ball(0.2, dark, -0.45, 0.91, -11.6, root, [2, 0.4, 0.7]);
-tube([[-1.55, 0.4, -11.5], [-1.34, 1, -11.55], [-1.28, 1.15, -11.6]], 0.035, chrome); tube([[-1.28, 1.15, -11.85], [-1.3, 1.11, -11.6], [-1.28, 1.15, -11.35]], 0.025, dark);
-ball(0.13, paint, -1.38, 1.04, -11.6); tube([[-0.9, 0.35, -11.4], [-0.3, 0.32, -11.38], [0.15, 0.46, -11.38]], 0.05, chrome);
-cyl(0.3, 0.22, 0.45, dark, -3.4, 0.22, -10.6);
-
-leaves(-3.4, 0.8, -10.6, 8, 0.8);
+  house(-1.6, -14, 0, wallM);
+  // lean-to bike shelter in front of the veranda (house front base z=-11.5, roof drip ~-10.7)
+  box(3.8, 0.06, 1.7, mat(0x8190ad, { metalness: 0.4 }), -1.2, 2.45, -9.85).rotation.x = 0.2;
+  for (const x of [-3, 0.7]) cyl(0.07, 0.07, 2.4, wood, x, 1.2, -9.2);
+  const chrome = mat(0xaab0bb, { metalness: 0.8, roughness: 0.3 }), paint = mat(0x141a3a, { metalness: 0.6, roughness: 0.25 });
+  const bz = -9.95;
+  for (const x of [-1.55, -0.15]) { mesh(new THREE.TorusGeometry(0.31, 0.085, 12, 32), dark, x, 0.4, bz); for (let i = 0; i < 5; i++) cyl(0.012, 0.012, 0.56, chrome, x, 0.4, bz).rotation.z = i * Math.PI / 5; tube([[x - 0.36, 0.55, bz], [x, 0.83, bz], [x + 0.36, 0.55, bz]], 0.05, paint); }
+  ball(0.3, paint, -0.95, 0.72, bz, root, [1.5, 0.75, 0.6]); ball(0.2, chrome, -0.85, 0.45, bz, root, [1.4, 0.9, 0.7]); ball(0.2, dark, -0.45, 0.91, bz, root, [2, 0.4, 0.7]);
+  tube([[-1.55, 0.4, bz + 0.1], [-1.34, 1, bz + 0.05], [-1.28, 1.15, bz]], 0.035, chrome); tube([[-1.28, 1.15, bz - 0.25], [-1.3, 1.11, bz], [-1.28, 1.15, bz + 0.25]], 0.025, dark);
+  ball(0.13, paint, -1.38, 1.04, bz); tube([[-0.9, 0.35, bz + 0.2], [-0.3, 0.32, bz + 0.22], [0.15, 0.46, bz + 0.22]], 0.05, chrome);
+  cyl(0.3, 0.22, 0.45, dark, -3.6, 0.22, -9.0);
+  leaves(-3.6, 0.8, -9.0, 8, 0.8);
 }
 function garden() {
 for (let i = 0; i < 12; i++) { const z = 1.8 - i * 0.34; const h = 1.9 + (i % 3) * 0.15; cyl(0.06, 0.07, h, bamboo, -2.9, h / 2, z); for (let y = 0.25; y < h; y += 0.42) mesh(new THREE.TorusGeometry(0.066, 0.012, 6, 12), wood, -2.9, y + (i % 2) * 0.09, z).rotation.x = Math.PI / 2; for (const y of [0.5, 1.45]) box(0.2, 0.09, 0.05, dark, -2.85, y, z).rotation.x = 0.6; }
 for (const y of [0.5, 1.45]) cyl(0.045, 0.045, 4.1, bamboo, -2.82, y, -0.1).rotation.x = Math.PI / 2;
-cyl(0.14, 0.2, 2.8, mat(0x4d6b32), -4, 1.4, -0.8); leaves(-4, 2.8, -0.8, 9, 2.4);
+  addTree(-4, -0.8, 7.8, 0.8);
 }
 function clothes() {
 for (const x of [3.6, 6]) cyl(0.05, 0.05, 2.2, wood, x, 1.1, -14);
@@ -123,8 +125,10 @@ const moon = new THREE.Mesh(new THREE.SphereGeometry(1.5, 32, 24), new THREE.Mes
 
 // ---- real 3D characters: optimized, rigged & animated GLBs from assets/models (see tools/build_models.py) ----
 declare const BABI_GLB: any;
-let PIG_MODEL: any = null, VILLAGER_MODEL: any = null;
-const PIG_SCALE = 1.3, VILLAGER_SCALE = 1.8;
+let PIG_MODEL: any = null, VILLAGER_MODEL: any = null, HOUSE_MODEL: any = null, TREE_MODEL: any = null;
+const PIG_SCALE = 1.3, VILLAGER_SCALE = 1.8, HOUSE_SCALE = 6.5;
+// house.glb lower body (walls + veranda) center inside the model bbox: x +0.076, glTF z -0.0175.
+const HOUSE_OFF_X = -0.076 * HOUSE_SCALE, HOUSE_OFF_Z = 0.0175 * HOUSE_SCALE;
 type CharRig = { root: any; inst: any; play: (name: string, fade?: number, timeScale?: number) => void; update: (dt: number) => void };
 function makeCharRig(tpl: any, scale: number): CharRig {
   const inst = tpl.spawn();
@@ -168,9 +172,10 @@ function build(index: number, npcs = true) {
     else if (f.t === 'garden') place(garden, f.ox, f.oz);
     else if (f.t === 'clothes') place(clothes, f.ox, f.oz);
     else if (f.t === 'house') place(() => house(f.x, f.z, f.rot, f.mat === 'cream' ? creamM : wallM), f.ox, f.oz);
-    else if (f.t === 'leaves') place(() => leaves(0, 0.6, 0, 7, f.len), f.ox, f.oz);
+    else if (f.t === 'leaves') place(() => addTree(0, 0, 4.8 + f.len * 1.1, f.ox * 0.31 + f.oz * 0.17), f.ox, f.oz);
   }
-  for (const b of data.boundary) { cyl(0.2, 0.3, 3, wood, b.x, 1.5, b.z); leaves(b.x, 3, b.z, 6, b.len); }
+  // Boundary trees use the real tree GLB (height varies deterministically with b.len).
+  for (const b of data.boundary) addTree(b.x, b.z, 5.8 + (b.len - 2.5) * 2.2, b.x * 0.37 + b.z * 0.91);
   for (const g of data.grass) mesh(new THREE.ConeGeometry(0.03, 0.25, 4), leaf, g.x, 0.1, g.z).rotation.z = g.r;
   for (const s of data.solids) solids.push({ x: s.x, z: s.z, w: s.w, d: s.d });
   for (const h of data.houses) {
@@ -1031,9 +1036,9 @@ level = Math.min(save.unlocked, LEVELS.length - 1);
 function bootModels() {
   state = 'menu';
   openScreen('sub', 'Babi Ngepet', 'Memuat model 3D…');
-  const sources = ['assets/models/pig.glb', 'assets/models/villager.glb'];
+  const sources = ['assets/models/pig.glb', 'assets/models/villager.glb', 'assets/models/house.glb', 'assets/models/tree.glb'];
   Promise.all(sources.map((u: string) => BABI_GLB.load(u))).then((res: any[]) => {
-    PIG_MODEL = res[0]; VILLAGER_MODEL = res[1];
+    PIG_MODEL = res[0]; VILLAGER_MODEL = res[1]; HOUSE_MODEL = res[2]; TREE_MODEL = res[3];
     pigRig = makeCharRig(PIG_MODEL, PIG_SCALE); pig.add(pigRig.root); pigRig.play('Idle', 0);
     start(level, false); home(); cam.position.set(0, 2.4, 4.3); last = performance.now();
     requestAnimationFrame(frame);

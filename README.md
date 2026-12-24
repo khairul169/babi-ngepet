@@ -112,26 +112,34 @@ Characters are real skinned GLB models loaded at runtime by `js/glb.js` (small d
 |---|---|---|---|---|---|---|
 | `assets/models/pig.glb` | Babi Ngepet | 17 joints (spine, head, ears, tail, 4 legs) | `Idle`, `Walk`, `Run`, `Act` (Ngepet ritual) | ~4.2k tris | 512² WebP basecolor + normal | ~312 KB |
 | `assets/models/villager.glb` | Warga (single-player), Hunter, Penjaga Lilin | 23 joints (Mixamo/UAL-style humanoid) | `Idle`, `Walk`, `Run` | ~3.3k tris | 512² WebP basecolor + normal | ~295 KB |
+| `assets/models/house.glb` | All village houses (grid + porch/shed landmarks), scaled 6.5× | static mesh | — | ~3.5k tris | 512² WebP basecolor + normal | ~230 KB |
+| `assets/models/tree.glb` | Trees: boundary, garden and house-side trees (height 5–8 m) | static mesh | — | 816 tris | 256² WebP RGBA cutout (alphaTest) | ~74 KB |
 
 How they are optimized for mobile:
-- Raw Meshy sources (`assets/models/*_asset.glb`, not committed — see `.gitignore`) were 14 MB (pig: 59k verts / 20k tris + 3×2048² textures) and 9.8 MB (villager: 26k verts / 8.8k tris + 3×2048² textures). The build welds duplicate vertices, decimates with Blender's collapse decimator, keeps only basecolor + normal (roughness is a scalar, metallic = 0; the metallicRoughness map is dropped), resizes textures to 512² and encodes them as WebP (`export_image_format=WEBP`, quality 78).
-- Both models are skinned on the GPU, one material each, shared geometry/textures/clips between instances (every guard/hunter/penjaga gets its own bones + mixer; the pig rig is persistent).
-- Runtime: loading both characters is ~0.6 MB total (over 20× smaller than the raw assets); the boot screen shows "Memuat model 3D…" until they are ready.
+- Raw sources live in `assets/models/src/` (gitignored): 14 MB pig (59k verts / 20k tris), 9.8 MB villager (26k verts / 8.8k tris), 16.6 MB house (35.5k verts / 13k tris) — each with 3×2048² PNG textures — and a 0.17 MB tree pack (two 816/813-tri trees, 256² RGBA PNG). The build welds duplicate vertices, decimates characters/house with Blender's collapse decimator, keeps only what's needed (basecolor + normal for opaque meshes; basecolor with alpha cutout for the tree; metallicRoughness dropped), and encodes textures as WebP (`export_image_format=WEBP`).
+- One material per model. Character geometry/textures/clips are shared between instances (each guard/hunter/penjaga gets its own bones + mixer; pig rig is persistent). Houses and trees are static `Mesh` instances from their GLB (geometry + textures shared; cream houses get a warm material tint; tree material uses `alphaTest` cutout, double-sided).
+- Runtime: all three model downloads total ~0.9 MB (vs ~40 MB raw); boot screen shows "Memuat model 3D…" until ready.
+- House size: `house.glb` is normalized (footprint ~1.0, height 0.77) and rendered at `HOUSE_SCALE = 6.5` → ~5 m tall, ~6.5 m roof footprint; the model walls/veranda (~5.1 m square) are centered on the house origin and the shared layout collider/mark matches that (`w=d=5.1`, steal mark 3.75 m in front of the house origin).
+- Trees: `tree.glb` (Tree 1 from the low-poly pack) is normalized to height 1.0 with trunk base at origin; game scales 5–8 m per tree. `js/glb.js` supports static meshes and `MASK`/`BLEND` alpha modes.
 
 Animation:
 - **Villager**: retargeted from the CC0 **Universal Animation Library** by Quaternius (`Idle_Loop` → `Idle`, `Walk_Loop` → `Walk`, `Jog_Fwd_Loop` → `Run`). Torso/head copy world rest-deltas (keeps hip/shoulder twist), limbs aim along the source bone directions, then baked to keyframes on the villager rig. Source: `UAL1_Standard.glb` (see below).
 - **Pig**: authored procedurally on its own rig in `tools/build_models.py` (trot walk with diagonal leg pairs, bouncy dash run, idle breathing/ear/tail motion, rooting `Act` with snout down and hind wiggle).
+- **Tree**: low-poly tree model static mesh; leaves use an alpha-cutout WebP texture (`alphaMode: MASK`, cutoff 0.4) so foliage blends into the night scene and casts leafy shadows.
 - Game logic picks clips per state: pig → `Idle` / `Walk` / `Run` (running/dash/frenzy) / `Act` (holding Ngepet); villagers → `Idle` when standing/looking, `Walk` when patrolling, `Run` for Shift-run Hunters/keepers (single-player guards always use `Walk`).
 
 Rebuilding the models (optional, needs Blender 5.2+):
 ```bash
 # 1. Download the CC0 UAL1 source (7.6 MB) from the NafisRayan/Animate-Rigged-Humanoid-No-Blender repo:
 #    "Universal Animation Library[Standard]/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb"
-# 2. Keep the raw Meshy GLBs in assets/models/ (babi_ngepet_pig_asset.glb, villager_character_asset.glb).
+# 2. Keep the raw source GLBs in assets/models/src/ (pig, villager, house, tree_low_poly_lowpoly.glb).
 blender -b --factory-startup --python tools/build_models.py -- --ual /path/to/UAL1_Standard.glb
-# options: --only pig | --only villager
+# options: --only pig | --only villager | --only house | --only tree | --only both (pig+villager) | --only all
+# (--only pig, --only house and --only tree do not need the UAL file)
 ```
-Details and credits: `assets/models/README.md`. The `village_house_asset.glb` source is currently unused.
+Details and credits: `assets/models/README.md`. Tree asset credit: "Tree low poly lowpoly" by **00amza** (Sketchfab, CC-BY-4.0).
+
+Lighting note: the directional shadow now uses `bias` + `normalBias` (`PCFSoftShadowMap`) to avoid shadow-acne banding on the pig's skin and clothes.
 
 ## Build (TypeScript → js/game.js)
 
