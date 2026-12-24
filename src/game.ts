@@ -1,9 +1,8 @@
 declare const THREE: any;
 declare const BABI_WORLD: any;
-// URL WebSocket server multiplayer untuk produksi (mis. frontend di GitHub Pages, server di domain lain).
-// Contoh: const MP_PROD_WS_URL = 'wss://babi-ngepet-server.example.com/ws';
-// Kosongkan '' untuk mode lokal (ws://localhost:8787/ws). Bisa di-override lewat ?ws=wss://...
-const MP_PROD_WS_URL = '';
+// URL WebSocket server multiplayer untuk produksi (frontend di GitHub Pages, server game di domain ini).
+// Bisa di-override lewat ?ws=wss://... atau localStorage (lihat mpUrlValue).
+const MP_PROD_WS_URL = 'wss://babi-ngepet-game.rul.sh/ws';
 type Box = { x: number; z: number; w: number; d: number };
 type Guard = { g: any; rig: any; cone: any; path: number[][]; i: number; wait: number; anim?: string; alert: number };
 type House = { x: number; z: number; mark: any; done: boolean };

@@ -106,10 +106,10 @@ The WebSocket server supports CORS from any origin (`Access-Control-Allow-Origin
 
 Point the GitHub Pages client at your server in one of these ways:
 
-1. **Build-time constant (recommended)**: set the prod URL at the top of `src/game.ts` and rebuild:
+1. **Build-time constant (recommended)**: the prod URL is set at the top of `src/game.ts` and rebuilt:
 
    ```ts
-   const MP_PROD_WS_URL = 'wss://your-server.example.com/ws';
+   const MP_PROD_WS_URL = 'wss://babi-ngepet-game.rul.sh/ws';
    ```
 
    ```bash
