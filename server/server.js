@@ -104,6 +104,7 @@ const OIL_FLAME = 45;
 const OIL_START = 1;
 const OIL_MAX = 4;
 const OIL_RESPAWN_MS = 15000;
+const OIL_DESTROY_RESPAWN_MS = 22000; // hunters smash oil cans: slower respawn makes refills harder
 const OIL_DELIVER_RADIUS = 2.1;
 const FRENZY_GRACE_MS = envNum('BN_FRENZY_GRACE', 10000); // candle out this long -> Babi frenzy
 
@@ -614,19 +615,31 @@ setInterval(() => {
       }
     }
 
-    // ---- oil pickup / delivery (hunter & penjaga) ----
+    // ---- oil: Penjaga Lilin collects & delivers to the altar; Hunters destroy cans instead ----
     for (const p of room.players) {
       if (p.role === 'babi') continue;
-      if (!p.carry) {
+      if (p.role === 'hunter') {
+        p.carry = false; // hunters cannot carry/deliver oil anymore
         for (const s of room.oilSpots) {
           if (s.active && Math.hypot(p.x - s.x, p.z - s.z) < MP.oilRadius) {
-            s.active = false; s.respawnAt = t + OIL_RESPAWN_MS; p.carry = true;
+            s.active = false; s.respawnAt = t + OIL_DESTROY_RESPAWN_MS;
+            const evt = { t: 'oilbust', x: round2(s.x), z: round2(s.z), by: p.id };
+            for (const q of room.players) send(q.ws, evt);
             break;
           }
         }
-      } else if (nearCandle(p, OIL_DELIVER_RADIUS)) {
-        p.carry = false;
-        room.oil = Math.min(OIL_MAX, room.oil + 1);
+      } else if (p.role === 'penjaga') {
+        if (!p.carry) {
+          for (const s of room.oilSpots) {
+            if (s.active && Math.hypot(p.x - s.x, p.z - s.z) < MP.oilRadius) {
+              s.active = false; s.respawnAt = t + OIL_RESPAWN_MS; p.carry = true;
+              break;
+            }
+          }
+        } else if (nearCandle(p, OIL_DELIVER_RADIUS)) {
+          p.carry = false;
+          room.oil = Math.min(OIL_MAX, room.oil + 1);
+        }
       }
     }
 

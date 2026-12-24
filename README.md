@@ -36,6 +36,8 @@ If you serve the client separately on localhost (e.g. `npx serve .` on port 3000
 
 ### Roles & mechanics
 
+The top-right objective box is role-specific in multiplayer: Babi keeps `Hindari ketahuan sampai berhasil ngepet!`, Penjaga shows `Jaga lilin tetap menyala! Isi minyak & redam angin.` (🕯️), and Hunter shows `Gagalkan ritual Ngepet! Senter Babi, pasang garam & hancurkan kaleng minyak.` (🔦).
+
 **🐷 Babi Ngepet (Tim Babi)**
 - Steal 5 houses by standing in the yellow circles and holding `Ngepet` (Space / button) for 3 seconds each, within 4 minutes.
 - **Dash** (`F` key / Dash button, 4s cooldown; 2.5s during frenzy): short burst of speed, can also be used while idle to dash toward your facing direction. Can't steal while dashing.
@@ -48,13 +50,13 @@ If you serve the client separately on localhost (e.g. `npx serve .` on port 3000
 - **Does not detect the pig and never adds alarm** — the lantern is just a warm decorative light; only Hunters' flashlights/noise raise the alarm. Penjaga wins when the pig steals 5 houses.
 - The flame burns continuously; **Angin kencang** (wind gust) events triple the burn rate unless the keeper is calming it.
 - Hold `Rawat` (Space / button) near the altar to **calm the candle** during gusts. Pressing `Rawat` with oil reserve > 0 while the flame is below 95 consumes 1 oil to refill/relight the candle (+45 flame).
-- **Only the Penjaga Lilin can relight or refuel the candle with oil — Hunters cannot relight it.**
-- **Oil loop**: jerrycans spawn at the 4 green-marked oil spots (15s respawn). Non-pig players pick one up on touch (HUD hint) and deliver it near the altar to add to the shared reserve (max 4). Delivering oil only fills the reserve; it never lights the flame by itself.
+- **Only the Penjaga Lilin can relight/refuel the candle and pick up/deliver oil cans — Hunters cannot.**
+- **Oil loop**: jerrycans spawn at the 4 green-marked oil spots. **Only the Penjaga** picks one up on touch (HUD hint) and carries it to the altar (max 1 carried; picked cans respawn after 15s) to add to the shared reserve (max 4). Delivering oil only fills the reserve; it never lights the flame by itself.
 
 **🔦 Hunter (2 players, Tim Hunter)**
 - Flashlight cone (range 6.5, aimed by the camera) raises the alarm while on the pig; running noise within 6 also contributes. Alarm full = Tim Hunter wins; 5 stolen houses or timeout = Tim Babi wins.
 - **Jebakan garam** (salt trap): press `Garam` (Space / button) to place a trap at your feet (7s cooldown, up to 6 active, lasts 25s). A pig stepping on it is stunned for 1.2s, breaks its shadow cloak, takes +0.18 alarm, and is pinged to the team for 3s. Only Hunters can place traps. **Traps cannot be placed on/around the yellow Ngepet capture circle** of an un-stolen house (`trapSiteClearance` 2.2 m from the house mark; server rejects with `trapno` and the HUD shows `Tidak bisa pasang garam di dekat lingkaran rumah!`).
-- **Oil runner**: can carry oil cans to the altar reserve, but cannot relight the candle.
+- **Oil sabotage**: Hunters cannot carry/deliver oil; walking over an active oil can destroys it (HUD alert/sound/ring effect, `oilbust` event, can stays gone for 22s) so the Penjaga runs out of refills. Hunter HUD hints guide you to nearby cans (`Dekati kaleng minyak untuk menghancurkannya!`).
 - **Indikator ritual Ngepet**: while the pig is performing Ngepet at a house, Hunters see a pulsing crimson beacon at that house (ground rings + vertical light pillar, world marker at the house), a pulsing red ring on their radar, and a flashing HUD badge `🩸 RITUAL NGEPET! NN% · cari sumbernya!` with a red screen-edge glow. It disappears as soon as Ngepet stops or completes.
 - **Reduced vision / more fog of war for hunters**: hunters get a much shorter 3D fog distance (near 4.5 / far 19 vs 9 / 32 for Tim Babi), a stronger vignette, a smaller radar reveal radius (house range 18 vs 27, teammate range 11 vs 18). Pig and Penjaga never appear on hunter radar except via trace/trap pings. Nametags are hidden for the pig and only show up close for teammates (occluded by walls).
 
@@ -123,7 +125,7 @@ Resolution order: `?ws=` query → `MP_PROD_WS_URL` → `localStorage` → local
 ## Server protocol (summary)
 
 - Client → server: `queue`, `create`, `join`, `leave`, `input`, `chat`, `voice`, `ping`. Inputs carry `x, z, r, a (act), run, d (pig dash request)`. `voice` is either directed `{ to, d: { sdp } | { ice } }` signaling for WebRTC or a room broadcast `{ d: { st: 'on' | 'muted' | 'off' } }`; the server validates room membership, caps SDP/ICE sizes (WS max payload 24 KB) and drops unknown/oversized targets.
-- Server → client: `queued`, `room`, `start` (includes the procedural map `seed` + `level`), `snap`, `over`, `cancelled`, `chat`, `voice` (`{ from, d }` relayed signaling/state, plus `st: 'off'` when a player leaves), `trap`, `trapno` (trap rejected on a capture site), `error`, `pong`.
+- Server → client: `queued`, `room`, `start` (includes the procedural map `seed` + `level`), `snap`, `over`, `cancelled`, `chat`, `voice` (`{ from, d }` relayed signaling/state, plus `st: 'off'` when a player leaves), `trap`, `trapno` (trap rejected on a capture site), `oilbust` (`{ x, z, by }` when a Hunter destroys an oil can), `error`, `pong`.
 - HTTP: `GET /health` and `GET /turn-credentials` (CORS-enabled JSON `{ iceServers, ttl, configured }`; credentials are generated from `CLOUDFLARE_TURN_TOKEN_ID` / `CLOUDFLARE_TURN_API_TOKEN` via Cloudflare's `generate-ice-servers` API and cached until shortly before expiry).
 - Snapshots carry positions/roles, per-slot act/run/carry/hidden/stun, stolen houses, the house index currently being robbed (`nh`, `-1` when none — drives the hunter ritual indicator), alarm, per-player sight/hear flags (hunters only), candle flame, oil reserve, oil-spot availability, gust state, frenzy, trace, traps and ping position.
 - The server is authoritative for round rules: steal progress, alarm, line-of-sight raycasts against the shared seeded procedural layout (`js/layout.js` — server picks a random level + seed per round and sends the seed in `start`; both Node and the browser generate the identical houses, props, walls and colliders from it), candle/oil/gust/frenzy, salt traps, dash/stun speed caps, scoring, round transitions and role randomization.

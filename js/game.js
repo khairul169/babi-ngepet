@@ -859,7 +859,7 @@ function settings() {
     button('Kembali', home);
 }
 function help() {
-    openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Peta kampung diacak prosedural setiap kali kamu mulai. Lari itu berisik. Geser layar untuk memutar kamera. Layar otomatis fullscreen saat jendela fokus atau disentuh/diklik (jika belum). Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin. Ambil minyak di titik hijau dan antar ke altar untuk stok; penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Riwayat chat teks tampil tanpa kotak di kiri bawah; tombol 💬 Chat & 🎙️ Suara ada di kanan atas. Desktop: T untuk buka chat, tahan V untuk Push-to-talk (mic WebRTC; klik 🎙️ Suara untuk toggle mute), klik layar untuk kunci mouse/kamera, Esc untuk lepas kunci/pause. Mobile: ketuk 💬 Chat / 🎙️ Suara. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
+    openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Peta kampung diacak prosedural setiap kali kamu mulai. Lari itu berisik. Geser layar untuk memutar kamera. Layar otomatis fullscreen saat jendela fokus atau disentuh/diklik (jika belum). Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin dan tidak bisa membawa minyak: dekati kaleng minyak di titik hijau untuk menghancurkannya (respawn lebih lama 22 detik) supaya Penjaga sulit mengisi lilin. Penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Riwayat chat teks tampil tanpa kotak di kiri bawah; tombol 💬 Chat & 🎙️ Suara ada di kanan atas. Desktop: T untuk buka chat, tahan V untuk Push-to-talk (mic WebRTC; klik 🎙️ Suara untuk toggle mute), klik layar untuk kunci mouse/kamera, Esc untuk lepas kunci/pause. Mobile: ketuk 💬 Chat / 🎙️ Suara. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
     button('Kembali', home);
 }
 function show(title, text, go) {
@@ -1163,6 +1163,7 @@ scene.add(mpPropGroup);
 let mpCandleFlame = null, mpCandleLight = null;
 let mpOilMeshes = [];
 let mpTrapMeshes = [];
+let mpOilBursts = [];
 let mpTrapSig = '';
 let mpPingMesh = null;
 const pigCloak = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 12), new THREE.MeshBasicMaterial({ color: 0x05060c, transparent: true, opacity: 0.62, depthWrite: false }));
@@ -1217,6 +1218,22 @@ function clearMPProps() {
     mpOilMeshes = [];
     mpTrapMeshes = [];
     mpTrapSig = '';
+    while (mpOilBursts.length) {
+        const b = mpOilBursts.pop();
+        const bm = b && b.mesh;
+        if (bm) {
+            if (bm.parent)
+                bm.parent.remove(bm);
+            disposeObj(bm);
+        }
+    }
+}
+function spawnOilBurst(x, z) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.25, 0.4, 22), new THREE.MeshBasicMaterial({ color: 0x9fe7ff, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(x, 0.08, z);
+    scene.add(ring);
+    mpOilBursts.push({ mesh: ring, start: performance.now() });
 }
 function clearMPTrapMeshes() {
     for (const m of mpTrapMeshes) {
@@ -1960,6 +1977,24 @@ function makeKeeper(color) {
     return { g, rig, cone };
 }
 function roleTitle(role) { return role === 'babi' ? '🐷 BABI' : role === 'penjaga' ? '🕯️ PENJAGA LILIN' : '🔦 HUNTER'; }
+// Top-right objective box changes per role in multiplayer (single player keeps the pig objective).
+function setObjective(role) {
+    const t = document.getElementById('objtext'), ic = document.getElementById('objicon');
+    if (!t || !ic)
+        return;
+    if (role === 'penjaga') {
+        t.innerHTML = 'Jaga lilin tetap menyala!<br>Isi minyak & redam angin.';
+        ic.textContent = '🕯️';
+    }
+    else if (role === 'hunter') {
+        t.innerHTML = 'Gagalkan ritual Ngepet!<br>Senter Babi, pasang garam<br>& hancurkan kaleng minyak.';
+        ic.textContent = '🔦';
+    }
+    else {
+        t.innerHTML = 'Hindari ketahuan<br>sampai berhasil ngepet!';
+        ic.innerHTML = '<img src="assets/icons/pig.svg" alt="" width="42" style="width:calc(62*var(--u))">';
+    }
+}
 function roleNameId(role) { return role === 'babi' ? 'Babi' : role === 'penjaga' ? 'Penjaga Lilin' : 'Hunter'; }
 // Server URL priority: ?ws= query > MP_PROD_WS_URL (src/game.ts) > localStorage > local default.
 function defaultWsUrl() {
@@ -2023,6 +2058,7 @@ function mpClearUI() {
         db.classList.remove('cool');
     candleHudEl.textContent = '';
     candleHudEl.className = '';
+    setObjective('babi');
     pigCloak.visible = false;
     pig.visible = true;
     ritualHudEl.classList.remove('show');
@@ -2064,7 +2100,7 @@ function mpMenu(status = '') {
     state = 'menu';
     mode = 'single';
     mpClearUI();
-    openScreen('sub', 'Multiplayer', '4 pemain: Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan (tak terlihat Hunter) & dash. Penjaga Lilin satu tim dengan Babi: jaga nyala lilin di altar, teduhkan angin & isi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & mengambil minyak. Peta kampung diacak prosedural di setiap ronde. Di dalam permainan tersedia chat teks + voice chat WebRTC (tombol 💬 Chat & 🎙️ Suara di kanan atas; V = mute).');
+    openScreen('sub', 'Multiplayer', '4 pemain: Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan (tak terlihat Hunter) & dash. Penjaga Lilin satu tim dengan Babi: jaga nyala lilin di altar, teduhkan angin & isi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & menghancurkan kaleng minyak (Penjaga satu-satunya yang bisa mengambil & mengantar minyak ke altar). Peta kampung diacak prosedural di setiap ronde. Di dalam permainan tersedia chat teks + voice chat WebRTC (tombol 💬 Chat & 🎙️ Suara di kanan atas; V = mute).');
     const form = el('div', 'mpform');
     const r1 = el('label', 'mprow', 'Nama', form);
     const nameIn = document.createElement('input');
@@ -2266,6 +2302,16 @@ function handleMP(m) {
             if (mp)
                 mp.trapDenyUntil = performance.now() + 2000;
             break;
+        case 'oilbust': {
+            const M = mp;
+            if (!M)
+                break;
+            M.oilFlashUntil = performance.now() + 2600;
+            if (typeof m.x === 'number' && typeof m.z === 'number')
+                spawnOilBurst(m.x, m.z);
+            play(sounds.alert);
+            break;
+        }
         case 'cancelled':
             mpFail(m.reason || 'Permainan dibatalkan.');
             break;
@@ -2316,7 +2362,7 @@ async function startMultiplayer(msg) {
         players: [], local: null, cdUntil: recvAt + (msg.countdown || 3000), cdShown: -1,
         sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stealHouse: -1, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false,
         flame: 100, oil: 1, oilActive: MPW.oilSpots.map(() => 1), gust: false, gustLeft: 0, frenzy: false, trace: 0,
-        traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0, trapDenyUntil: 0
+        traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0, trapDenyUntil: 0, oilFlashUntil: 0
     };
     mp = M;
     for (const p of msg.players) {
@@ -2352,10 +2398,11 @@ async function startMultiplayer(msg) {
     document.body.classList.remove('inmenu');
     roleBadge.textContent = roleTitle(M.role) + ' · Room ' + M.code;
     roleBadge.style.display = 'block';
+    setObjective(M.role);
     cdEl.style.display = 'flex';
     const cdText = M.role === 'babi' ? 'Kamu BABI — curi 5 rumah, sembunyi, tekan F untuk dash!'
         : M.role === 'penjaga' ? 'Kamu PENJAGA LILIN (tim Babi) — jaga nyala lilin di altar tengah kampung!'
-            : 'Kamu HUNTER — sorot Babi dengan senter & pasang jebakan garam!';
+            : 'Kamu HUNTER — sorot Babi dengan senter, pasang jebakan garam & hancurkan kaleng minyak!';
     $('cdrole').textContent = cdText + ` · Ronde ${M.round}`;
     $('actlabel').textContent = M.role === 'babi' ? 'Ngepet' : M.role === 'penjaga' ? 'Rawat' : 'Garam';
     $('series').textContent = `Ronde ${M.round} · 🐷🕯️ ${M.score.babi} - ${M.score.hunter} 🔦`;
@@ -2676,6 +2723,15 @@ function updateMP(dt) {
     const near = isPig ? houses.find(h => !h.done && Math.hypot(h.x - me.x, h.z - me.z) < 1.3) : null;
     const nearCandle = Math.hypot(me.x - MPW.candle.x, me.z - MPW.candle.z) < MPW.candleRadius;
     const selfSeen = !!M.sight[me.slot], selfHeard = !!M.hear[me.slot];
+    let oilNear = 99, anyOilActive = false;
+    for (let oi = 0; oi < MPW.oilSpots.length; oi++) {
+        if (M.oilActive[oi] === 0)
+            continue;
+        anyOilActive = true;
+        const od = Math.hypot(MPW.oilSpots[oi].x - me.x, MPW.oilSpots[oi].z - me.z);
+        if (od < oilNear)
+            oilNear = od;
+    }
     let hint = '';
     if (isPig) {
         if (stunned)
@@ -2707,12 +2763,18 @@ function updateMP(dt) {
         else if (M.gust) {
             hint = nearCandle && using ? 'Menahan angin — lilin aman…' : 'Angin kencang! Tahan Rawat di dekat lilin!';
         }
+        else if (M.oilFlashUntil > nowP)
+            hint = 'Hunter menghancurkan minyak! Cepat amankan sisanya!';
+        else if (M.oil <= 0 && !anyOilActive)
+            hint = 'Semua minyak dihancurkan! Tunggu respawn...';
         else if (M.oil <= 0)
-            hint = 'Minyak habis — cari minyak untuk isi lilin!';
+            hint = 'Minyak habis — ambil minyak di titik hijau!';
         else if (nearCandle && M.oil > 0 && M.flame < 90)
-            hint = 'Tekan Rawat untuk isi minyak';
+            hint = nearCandle && me.carry ? 'Antar minyak ke lilin!' : 'Tekan Rawat untuk isi minyak';
         else if (me.carry)
-            hint = 'Antar minyak ke lilin!';
+            hint = 'Bawa minyak ke lilin di tengah kampung!';
+        else if (oilNear < 4.2)
+            hint = 'Dekati kaleng minyak untuk mengambilnya!';
         else if (!nearCandle)
             hint = 'Jaga lilin di tengah kampung!';
     }
@@ -2721,12 +2783,14 @@ function updateMP(dt) {
             hint = 'Melihat babi! Terus sorot!';
         else if (M.trapFlashUntil > nowP)
             hint = 'Jebakan garam kena! Babi di dekat titik merah!';
-        else if (me.carry)
-            hint = 'Bawa minyak — antar ke lilin di tengah kampung!';
         else if (selfHeard)
             hint = 'Dengar langkah babi di dekatmu!';
+        else if (M.oilFlashUntil > nowP)
+            hint = 'Kaleng minyak dihancurkan!';
         else if (M.trapDenyUntil > nowP || (trapSiteBlocked(me.x, me.z) && nowP >= M.trapReadyAt))
             hint = 'Tidak bisa pasang garam di dekat lingkaran rumah!';
+        else if (oilNear < 4.5)
+            hint = 'Dekati kaleng minyak untuk menghancurkannya!';
         else if (M.got > 0)
             hint = `Babi sudah mencuri ${M.got}/${M.quota} rumah!`;
         else if (nowP >= M.trapReadyAt)
@@ -2991,6 +3055,20 @@ function frame(now) {
     for (const l of flickerLights) {
         const u = l.userData;
         l.intensity = u.base * (0.82 + 0.11 * Math.sin(now * 0.004 + u.ph) + 0.06 * Math.sin(now * 0.011 + u.ph * 2.3));
+    }
+    for (let i = mpOilBursts.length - 1; i >= 0; i--) {
+        const b = mpOilBursts[i], u = (now - b.start) / 650;
+        if (u >= 1) {
+            if (b.mesh.parent)
+                b.mesh.parent.remove(b.mesh);
+            disposeObj(b.mesh);
+            mpOilBursts.splice(i, 1);
+            continue;
+        }
+        const sc = 1 + u * 4.5;
+        b.mesh.scale.set(sc, sc, 1);
+        if (b.mesh.material)
+            b.mesh.material.opacity = 0.85 * (1 - u);
     }
     if (now > nextFlash && (state === 'play' || state === 'mp')) {
         nextFlash = now + 8000 + Math.random() * 14000;
