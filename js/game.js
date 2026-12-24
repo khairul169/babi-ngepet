@@ -567,10 +567,12 @@ const pig = new THREE.Group();
 scene.add(pig);
 let pigRig = null;
 function guard(path, shirt) {
+    void shirt;
     const g = new THREE.Group();
     world.add(g);
     g.position.set(path[0][0], 0, path[0][1]);
     const rig = makeCharRig(VILLAGER_MODEL, VILLAGER_SCALE);
+    applyShirtLook(rig, myLook.shirt);
     g.add(rig.root);
     rig.play('Idle', 0);
     // the model already holds a flashlight in its right hand (local +X after the facing flip)
@@ -599,6 +601,105 @@ const persist = () => { try {
     localStorage.setItem(KEY, JSON.stringify(save));
 }
 catch { } };
+const LOOK_KEY = 'babi-look';
+// Linear albedo factor of the pale neutral BoarFur texture (calibrated from the painted atlas).
+const FUR_REF = [0.4465, 0.3930, 0.3251];
+function srgbLin(c) { c = c / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+function linSrgb(v) { v = Math.max(0, Math.min(1, v)); return Math.round(255 * (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055)); }
+function rgbHex(r, g, b) { return ((Math.max(0, Math.min(255, r)) & 255) << 16) | ((Math.max(0, Math.min(255, g)) & 255) << 8) | (Math.max(0, Math.min(255, b)) & 255); }
+function hexRgb(hex) { return [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255]; }
+function hexCss(hex) { return '#' + (hex & 0xffffff).toString(16).padStart(6, '0'); }
+// player picks the visible fur colour; the engine multiplies the pale fur texture by a material tint.
+function pigTintFor(finalHex) {
+    const [r, g, b] = hexRgb(finalHex);
+    return rgbHex(linSrgb(srgbLin(r) / FUR_REF[0]), linSrgb(srgbLin(g) / FUR_REF[1]), linSrgb(srgbLin(b) / FUR_REF[2]));
+}
+function pigSwatchFor(tintHex) {
+    const [r, g, b] = hexRgb(tintHex);
+    return rgbHex(linSrgb(srgbLin(r) * FUR_REF[0]), linSrgb(srgbLin(g) * FUR_REF[1]), linSrgb(srgbLin(b) * FUR_REF[2]));
+}
+const PIG_COLORS = [
+    { id: 'hutan', name: 'Babi Hutan', final: 0x403228, tint: 0x5f5048 },
+    { id: 'hitam', name: 'Hitam Legam', final: 0x222023, tint: 0x353640 },
+    { id: 'coklat', name: 'Coklat Tanah', final: 0x6c4c30, tint: 0x9d7755 },
+    { id: 'merah', name: 'Merah Bara', final: 0x843626, tint: 0xbe5645 },
+    { id: 'kelabu', name: 'Kelabu Batu', final: 0x6a6864, tint: 0x9aa0a8 },
+    { id: 'emas', name: 'Emas Tua', final: 0xac8640, tint: 0xf6cc6f },
+    { id: 'putih', name: 'Putih Tulang', final: 0xd6ccbc, tint: 0xffffff },
+    { id: 'hijau', name: 'Hijau Lumut', final: 0x425e3a, tint: 0x629165 },
+    { id: 'ungu', name: 'Ungu Mistis', final: 0x60407a, tint: 0x8c65cb },
+    { id: 'biru', name: 'Biru Malam', final: 0x344c7c, tint: 0x4e77ce }
+].map(c => ({ ...c, tint: c.tint }));
+const SHIRT_COLORS = [
+    { id: 'putih', name: 'Putih', final: 0xf0eee8, tint: 0xf0eee8 },
+    { id: 'hitam', name: 'Hitam', final: 0x23262e, tint: 0x23262e },
+    { id: 'biru', name: 'Biru', final: 0x3b6fd4, tint: 0x3b6fd4 },
+    { id: 'merah', name: 'Merah', final: 0xd23b3b, tint: 0xd23b3b },
+    { id: 'hijau', name: 'Hijau', final: 0x3f9d5a, tint: 0x3f9d5a },
+    { id: 'kuning', name: 'Kuning', final: 0xe8c23a, tint: 0xe8c23a },
+    { id: 'oranye', name: 'Oranye', final: 0xe07a2f, tint: 0xe07a2f },
+    { id: 'ungu', name: 'Ungu', final: 0x8b57d6, tint: 0x8b57d6 },
+    { id: 'pink', name: 'Pink', final: 0xe06a9a, tint: 0xe06a9a },
+    { id: 'toska', name: 'Toska', final: 0x2fb3b0, tint: 0x2fb3b0 },
+    { id: 'coklat', name: 'Coklat', final: 0x7a5238, tint: 0x7a5238 },
+    { id: 'abu', name: 'Abu', final: 0x8c93a3, tint: 0x8c93a3 }
+];
+const myLook = { pig: PIG_COLORS[0].tint, shirt: SHIRT_COLORS[0].final };
+try {
+    const s = JSON.parse(localStorage.getItem(LOOK_KEY) || '{}');
+    if (s && typeof s.pig === 'number' && isFinite(s.pig))
+        myLook.pig = Math.max(0, Math.min(0xffffff, Math.floor(s.pig)));
+    if (s && typeof s.shirt === 'number' && isFinite(s.shirt))
+        myLook.shirt = Math.max(0, Math.min(0xffffff, Math.floor(s.shirt)));
+}
+catch (_) { }
+function persistLook() { try {
+    localStorage.setItem(LOOK_KEY, JSON.stringify(myLook));
+}
+catch (_) { } }
+function pigFurMaterial(inst) {
+    if (!inst)
+        return null;
+    if (inst.mat) {
+        const m = inst.mat('BoarFur');
+        if (m)
+            return m;
+    }
+    const ms = inst.materials || [];
+    for (const m of ms)
+        if (/^BoarFur/i.test(m.name || ''))
+            return m;
+    return null;
+}
+function shirtMaterial(inst) {
+    if (!inst)
+        return null;
+    if (inst.mat) {
+        const m = inst.mat('Shirt');
+        if (m)
+            return m;
+    }
+    const ms = inst.materials || [];
+    for (const m of ms)
+        if (/^Shirt/i.test(m.name || ''))
+            return m;
+    return null;
+}
+function applyPigLook(hex = myLook.pig) {
+    const m = pigRig ? pigFurMaterial(pigRig.inst) : null;
+    if (m)
+        m.color.setHex(hex & 0xffffff);
+}
+function applyShirtLook(rig, hex = myLook.shirt) {
+    const m = rig ? shirtMaterial(rig.inst) : null;
+    if (m)
+        m.color.setHex(hex & 0xffffff);
+}
+function applyLookToWorld() {
+    applyPigLook(myLook.pig);
+    for (const g of guards)
+        applyShirtLook(g.rig, myLook.shirt);
+}
 let level = 0, peak = 0, bounds = { x: 21, z: -52 };
 // ---- loading / preparing overlay: masks map build + shader warm-up so round starts don't stutter ----
 const loadingEl = document.createElement('div');
@@ -904,8 +1005,10 @@ function home() {
     level = Math.min(level, save.unlocked);
     mpClearUI();
     openScreen('home', 'Babi Ngepet', `★ ${total()} / ${LEVELS.length * 3}   ${DIFF[save.diff].name}`, `▶ Main level ${level + 1}`);
+    applyLookToWorld();
     button('Multiplayer (4 pemain)', () => mpMenu(), 'on');
     button('Pilih level', levels);
+    button('Kustomisasi', customize);
     button('Pengaturan', settings);
     button('Cara main', help);
 }
@@ -971,6 +1074,82 @@ function help() {
     openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Layar otomatis fullscreen saat jendela fokus atau disentuh/diklik. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMain multiplayer (4 pemain): Tim Babi vs 2 Hunter.\n🐷 Babi: curi 5 rumah tanpa ketahuan. Diam sebentar untuk jadi bayangan; tekan F untuk dash.\n🕯️ Penjaga Lilin (tim Babi): jaga lilin tetap menyala, isi minyak & redam angin. Hanya Penjaga yang bisa menyalakan lilin.\n🔦 Hunter: sorot Babi dengan senter, pasang jebakan garam, hancurkan kaleng minyak.\n\nSetiap room main beberapa ronde; skor tertinggi menang. Chat lewat tombol 💬 atau T (desktop); suara lewat 🎙️ atau tahan V untuk bicara (desktop). Klik layar untuk kunci mouse, Esc untuk lepas/pause. Keluar di tengah seri mengakhiri seri.');
     button('Kembali', home);
 }
+function lookColorName(key, finalHex) {
+    const list = key === 'pig' ? PIG_COLORS : SHIRT_COLORS;
+    const c = key === 'pig' ? list.find(x => x.tint === myLook.pig) : list.find(x => x.final === myLook.shirt);
+    return c ? c.name : 'Warna lain (' + hexCss(finalHex).toUpperCase() + ')';
+}
+function customize() {
+    openScreen('sub', 'Kustomisasi', 'Pilih warna bulu babi & warna baju manusia.\nTersimpan otomatis dan terlihat di multiplayer!');
+    const mk = (key, title, choices) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'lookrow';
+        const head = document.createElement('div');
+        head.className = 'lookhead';
+        const dot = document.createElement('span');
+        dot.className = 'looksw';
+        dot.id = 'looksw-' + key;
+        const lab = document.createElement('span');
+        lab.className = 'looklab';
+        lab.id = 'looklab-' + key;
+        head.append(dot, lab);
+        const row = document.createElement('div');
+        row.className = 'swatches';
+        row.id = 'swatches-' + key;
+        for (const c of choices) {
+            const shown = key === 'pig' ? pigSwatchFor(c.tint) : c.final;
+            const on = key === 'pig' ? myLook.pig === c.tint : myLook.shirt === c.final;
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'sw' + (on ? ' on' : '') + (c.id === choices[0].id ? ' default' : '');
+            b.style.setProperty('--c', hexCss(shown));
+            b.title = c.name;
+            b.dataset.id = c.id;
+            b.setAttribute('aria-label', title + ': ' + c.name);
+            b.onclick = () => { if (key === 'pig')
+                myLook.pig = c.tint;
+            else
+                myLook.shirt = c.final; persistLook(); applyLookToWorld(); customize(); };
+            row.appendChild(b);
+        }
+        const ci = document.createElement('input');
+        ci.type = 'color';
+        ci.className = 'colorpick';
+        ci.id = 'lookpick-' + key;
+        ci.value = hexCss(key === 'pig' ? pigSwatchFor(myLook.pig) : myLook.shirt);
+        ci.title = 'Pilih warna lain';
+        ci.setAttribute('aria-label', title + ' warna lain');
+        const sync = () => {
+            const cur = key === 'pig' ? pigSwatchFor(myLook.pig) : myLook.shirt;
+            const d = document.getElementById('looksw-' + key), l = document.getElementById('looklab-' + key);
+            if (d)
+                d.style.background = hexCss(cur);
+            if (l)
+                l.textContent = title + ': ' + lookColorName(key, cur);
+            const cs = choices.find(x => key === 'pig' ? x.tint === myLook.pig : x.final === myLook.shirt);
+            Array.from(row.querySelectorAll('.sw')).forEach((sw) => sw.classList.toggle('on', !!cs && sw.dataset.id === cs.id));
+        };
+        ci.oninput = () => {
+            const v = parseInt(ci.value.slice(1), 16) & 0xffffff;
+            if (key === 'pig')
+                myLook.pig = pigTintFor(v);
+            else
+                myLook.shirt = v;
+            persistLook();
+            applyLookToWorld();
+            sync();
+        };
+        row.appendChild(ci);
+        wrap.append(head, row);
+        panel.appendChild(wrap);
+        const cur = key === 'pig' ? pigSwatchFor(myLook.pig) : myLook.shirt;
+        dot.style.background = hexCss(cur);
+        lab.textContent = title + ': ' + lookColorName(key, cur);
+    };
+    mk('pig', 'Warna Babi', PIG_COLORS);
+    mk('shirt', 'Warna Baju', SHIRT_COLORS);
+    button('Kembali', home);
+}
 function show(title, text, go) {
     openScreen('sub', title, text, go);
     if (state === 'pause')
@@ -997,6 +1176,7 @@ async function start(i, run_ = true) {
         return;
     level = i;
     build(i);
+    applyLookToWorld();
     time = got = alarm = prog = peak = 0;
     spotted = false;
     setRun(false);
@@ -2053,10 +2233,10 @@ function makeLabel(text, color) {
     return sp;
 }
 function makeHunter(color) {
-    void color;
     const g = new THREE.Group();
     world.add(g);
     const rig = makeCharRig(VILLAGER_MODEL, VILLAGER_SCALE);
+    applyShirtLook(rig, color);
     g.add(rig.root);
     rig.play('Idle', 0);
     ball(0.055, mat(0xffe2a0, { emissive: 0xffd27a, emissiveIntensity: 1.5 }), 0.335, 0.79, -0.16, g);
@@ -2071,10 +2251,10 @@ function makeHunter(color) {
     return { g, rig, cone };
 }
 function makeKeeper(color) {
-    void color;
     const g = new THREE.Group();
     world.add(g);
     const rig = makeCharRig(VILLAGER_MODEL, VILLAGER_SCALE);
+    applyShirtLook(rig, color);
     g.add(rig.root);
     rig.play('Idle', 0);
     // warm lantern held in the left hand (local -X after the facing flip)
@@ -2206,6 +2386,7 @@ function mpReset() {
     scene.fog.far = 55;
     mpClearUI();
     stopAmbience();
+    applyPigLook(myLook.pig);
     for (const k in keys)
         keys[k] = false;
     setRun(false);
@@ -2301,7 +2482,8 @@ function mpConnect(url, name, action, code = '') {
         clearTimeout(timer);
         if (ws !== mpWs)
             return;
-        ws.send(JSON.stringify(action === 'join' ? { t: 'join', name, code } : action === 'create' ? { t: 'create', name } : { t: 'queue', name }));
+        const lookMsg = { name, pig: myLook.pig, shirt: myLook.shirt };
+        ws.send(JSON.stringify(action === 'join' ? { t: 'join', code, ...lookMsg } : action === 'create' ? { t: 'create', ...lookMsg } : { t: 'queue', ...lookMsg }));
         showMPWaiting(action === 'queue' ? 'Mencari lawan…' : action === 'create' ? 'Membuat room…' : 'Bergabung ke room ' + code + '…', action === 'queue' ? 'Matchmaking otomatis: 4 pemain = Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.' : 'Menyambung ke server…');
     };
     ws.onmessage = (ev) => { if (ws !== mpWs)
@@ -2486,8 +2668,13 @@ async function startMultiplayer(msg) {
         traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0, trapDenyUntil: 0, oilFlashUntil: 0
     };
     mp = M;
+    let babiPigColor = null;
     for (const p of msg.players) {
         const isPig = p.role === 'babi';
+        const pShirt = typeof p.shirt === 'number' ? (p.shirt & 0xffffff) : myLook.shirt;
+        const pPig = typeof p.pig === 'number' ? (p.pig & 0xffffff) : myLook.pig;
+        if (isPig)
+            babiPigColor = pPig;
         let avatar, rig = null, cone = null;
         if (isPig) {
             avatar = pig;
@@ -2495,7 +2682,7 @@ async function startMultiplayer(msg) {
             avatar.rotation.y = 0;
         }
         else {
-            const h = p.role === 'penjaga' ? makeKeeper(p.color) : makeHunter(p.color);
+            const h = p.role === 'penjaga' ? makeKeeper(pShirt) : makeHunter(pShirt);
             avatar = h.g;
             rig = h.rig;
             cone = h.cone;
@@ -2510,8 +2697,10 @@ async function startMultiplayer(msg) {
             avatar.add(label);
             label.visible = false;
         }
-        M.players.push({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: p.spawn, x: p.spawn.x, z: p.spawn.z, r: 0, tx: p.spawn.x, tz: p.spawn.z, tr: 0, act: false, run: false, moving: false, carry: false, hidden: false, stun: 0, avatar, rig, cone, label, isPig, walk: 0 });
+        M.players.push({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, pig: pPig, shirt: pShirt, spawn: p.spawn, x: p.spawn.x, z: p.spawn.z, r: 0, tx: p.spawn.x, tz: p.spawn.z, tr: 0, act: false, run: false, moving: false, carry: false, hidden: false, stun: 0, avatar, rig, cone, label, isPig, walk: 0 });
     }
+    // the babi player's chosen fur colour is shown to every client (tint applied to the BoarFur material)
+    applyPigLook(babiPigColor != null ? babiPigColor : myLook.pig);
     M.local = M.players.find(p => p.id === M.myId) || null;
     mpFocus = M.local ? M.local.avatar : pig;
     document.body.classList.add('mp', M.role === 'babi' ? 'mp-babi' : M.role === 'penjaga' ? 'mp-penjaga' : 'mp-hunter');
@@ -3320,6 +3509,7 @@ function bootModels() {
         pigRig = makeCharRig(PIG_MODEL, PIG_SCALE);
         pig.add(pigRig.root);
         pigRig.play('Idle', 0);
+        applyPigLook(myLook.pig);
         home();
         cam.position.set(0, 2.4, 4.3);
         last = performance.now();

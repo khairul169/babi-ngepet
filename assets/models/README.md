@@ -6,8 +6,8 @@ All characters, buildings, props and foliage in the game are GLB models from thi
 
 | File | Character / prop | Details | Mesh | Textures | Size |
 |---|---|---|---|---|---|
-| `pig.glb` | Babi Ngepet | 17 joints (root, hips, spine, chest, neck, head, ear_L/R, tail, 4× upper/lower leg); clips `Idle`, `Walk`, `Run`, `Act` | 4,200 tris / 3,452 split verts | 512² WebP basecolor + normal | ~312 KB |
-| `villager.glb` | Warga / Hunter / Penjaga Lilin | 23 joints (root, pelvis, 3 spine, neck, Head, clavicle/upperarm/lowerarm/hand L/R, thigh/calf/foot/ball L/R); clips `Idle`, `Walk`, `Run` | 3,341 tris / 2,818 split verts | 512² WebP basecolor + normal | ~295 KB |
+| `pig.glb` | Babi Ngepet (wild boar / babi hutan) | 17 joints (root, hips, spine, chest, neck, head, ear_L/R, tail, 4x upper/lower leg); clips `Idle`, `Walk`, `Run`, `Act`; 2 materials: `BoarFur` (pale neutral fur detail atlas, tinted in-engine, default charcoal `baseColorFactor`) + `BoarGear` (sack, rope, hooves, ivory tusks, dark mane, scrotum); added geometry: 2 curved tusks, 10 dorsal-mane tufts, male scrotum | ~4.8k tris / 4,077 split verts | 512x WebP basecolor + normal | ~371 KB |
+| `villager.glb` | Warga / Hunter / Penjaga Lilin | 23 joints (root, pelvis, 3 spine, neck, Head, clavicle/upperarm/lowerarm/hand L/R, thigh/calf/foot/ball L/R); clips `Idle`, `Walk`, `Run`; 2 materials: `Body` + `Shirt` (white tank top split for tinting, same atlas) | 3,341 tris / 2,913 split verts | 512x WebP basecolor + normal | ~301 KB |
 | `house.glb` | Plaster village house (`wall` grid houses + porch landmarks) | static, front porch faces +Z; rendered at 6.5× → 5.1×5.1 m footprint, ~5 m tall | 3,474 tris, 1 material | 512² WebP basecolor + normal | ~230 KB |
 | `cabin.glb` | Wooden log cabin (`cream` grid houses) | static, 7 primitives/materials incl. `Glass` (BLEND); rendered at 1.1× → 5.7×4.0×4.0 m | 4,231 tris | 6× 256² WebP basecolor | ~491 KB |
 | `shed.glb` | Blue worn shed (`shedHouse` landmark) | static, 6 primitives/materials incl. `Glass` (BLEND); rendered at 1.1× → 6.4×3.6×3.5 m model (6.0×4.0 m collider) | 2,086 tris | 5× 256² WebP basecolor | ~188 KB |
@@ -51,7 +51,7 @@ Game usage worth knowing:
 
 ## Processing in `tools/build_models.py`
 
-1. Pig/villager/house: weld duplicate vertices, collapse-decimate (pig 21%, villager 38%, house 27%), skin/normalize, 512² WebP basecolor + normal.
+1. Pig/villager/house: weld duplicate vertices, collapse-decimate (pig 21%, villager 38%, house 27%), skin/normalize, 512x WebP basecolor + normal. Pig is rebuilt as a wild boar (babi hutan): the pink skin atlas is repainted into a pale neutral fur detail map (dark snout/lower legs/dorsal shading baked in, tinted in-engine via the `BoarFur` material colour), tusks/mane/scrotum geometry is appended with swatch UVs in free atlas space, and faces are split into `BoarFur` (tintable) vs `BoarGear`; `BoarFur` gets a default `baseColorFactor` for the charcoal-brown boar coat. Villager tank-top faces are split into a tintable `Shirt` material sharing the same atlas textures.
 2. Cabin/shed: bake node transforms, per-part decimate (cabin detail 32% / wood 58%), 256² WebP basecolors only, metallic 0, glass → translucent BLEND material; join into one multi-material mesh, recenter/ground.
 3. Scooter: 512² WebP basecolor + normal, bake transforms, center/ground.
 4. Clothesline: decimate 60%, 512² WebP basecolor, normalize height to 1.9 m, center/ground.
@@ -62,7 +62,7 @@ Game usage worth knowing:
 9. Characters: analytic skin weights + villager clips retargeted from Quaternius CC0 UAL (`Idle_Loop`→`Idle`, `Walk_Loop`→`Walk`, `Jog_Fwd_Loop`→`Run`); pig clips authored on its rig.
 10. Grass sprite (`tools/build_grass.py`, outside Blender): key out the flat blue-grey backdrop of `grass_tuft_v2.png`, un-premultiply edge colours, crop/pad to square, resize to 256² RGBA WebP (`assets/textures/grass_tuft.webp`).
 
-Runtime sharing: `BABI_GLB.load(url)` parses a GLB once (geometries, textures, clips). `spawn()` creates its own node copies, cloned material(s) (per material index), skeleton/mixer for characters; geometry and textures are shared. Static models may have multiple mesh nodes/primitives/materials and alpha `MASK`/`BLEND` modes.
+Runtime sharing: `BABI_GLB.load(url)` parses a GLB once (geometries, textures, clips). `spawn()` creates its own node copies, cloned material(s) (per material index), skeleton/mixer for characters; geometry and textures are shared. Static models may have multiple mesh nodes/primitives/materials and alpha `MASK`/`BLEND` modes. Skinned characters may be multi-primitive (`pig.glb`: `BoarFur`/`BoarGear`; `villager.glb`: `Body`/`Shirt`): the loader merges the primitives into one skinned geometry with material groups + material array; each spawned instance exposes `inst.materials` and `inst.mat(name)` so the game tints `BoarFur` (pig fur colour) and `Shirt` (human shirt colour) via `material.color`.
 
 ## Credits / licenses
 

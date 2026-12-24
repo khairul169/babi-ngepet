@@ -124,6 +124,9 @@ const TRACE_PING_INTERVAL = 5000;
 const PIG_SPAWNS = [[-8, -20], [9, -21], [-10, -28], [10, -30], [0, -35], [0, -18]];
 const HUNTER_SPAWNS = [[-12, 3], [12, 3], [0, 3], [-7, 3], [8, 3], [0, 4], [-9, -6], [7, -7]];
 const HUNTER_COLORS = [0x46607a, 0x7a4a46, 0x4f6b45, 0xd8d8d8];
+// default player look (matches PIG_COLORS[0].tint / SHIRT_COLORS[0] in src/game.ts)
+const DEFAULT_PIG_COLOR = 0x5f5048;
+const DEFAULT_SHIRT_COLOR = 0xf0eee8;
 const MP_LEVELS = [0, 1, 2];
 
 const queue = [];
@@ -150,6 +153,7 @@ function clearLos(solids, ax, az, bx, bz) {
   for (let k = 0.1; k < 1; k += 0.05) if (hitSolid(solids, ax + (bx - ax) * k, az + (bz - az) * k, 0)) return false;
   return true;
 }
+const cleanColor = (v, def) => { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 0xffffff ? n : def; };
 function cleanName(name, id) {
   const s = String(name == null ? '' : name).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16);
   return s || 'Pemain' + id;
@@ -264,7 +268,7 @@ function startRound(room) {
     p.stunUntil = 0;
     p.trapReadyAt = 0;
   });
-  const roster = room.players.map((p) => ({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: { x: p.spawnX, z: p.spawnZ } }));
+  const roster = room.players.map((p) => ({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, pig: p.pigColor, shirt: p.shirtColor, spawn: { x: p.spawnX, z: p.spawnZ } }));
   for (const p of room.players) {
     send(p.ws, {
       t: 'start', code: room.code, level: room.layout.index, seed: room.layout.seed, quota: room.quota, duration: ROUND_SECONDS, countdown: COUNTDOWN_MS,
@@ -403,12 +407,16 @@ function onMessage(player, raw) {
     case 'queue':
       leaveAll(player);
       player.name = cleanName(m.name, player.id);
+      player.pigColor = cleanColor(m.pig, DEFAULT_PIG_COLOR);
+      player.shirtColor = cleanColor(m.shirt, DEFAULT_SHIRT_COLOR);
       queue.push(player);
       tryMatch();
       break;
     case 'create': {
       leaveAll(player);
       player.name = cleanName(m.name, player.id);
+      player.pigColor = cleanColor(m.pig, DEFAULT_PIG_COLOR);
+      player.shirtColor = cleanColor(m.shirt, DEFAULT_SHIRT_COLOR);
       const room = { code: makeCode(), status: 'lobby', players: [player], hostId: player.id, createdAt: now(), round: 0, score: { babi: 0, hunter: 0 }, lastPigSlot: -1, lastKeeperSlot: -1 };
       player.room = room;
       rooms.set(room.code, room);
@@ -422,6 +430,8 @@ function onMessage(player, raw) {
       if (room.players.length >= ROOM_SIZE) { send(player.ws, { t: 'error', msg: 'Room sudah penuh.' }); break; }
       leaveAll(player);
       player.name = cleanName(m.name, player.id);
+      player.pigColor = cleanColor(m.pig, DEFAULT_PIG_COLOR);
+      player.shirtColor = cleanColor(m.shirt, DEFAULT_SHIRT_COLOR);
       room.players.push(player);
       player.room = room;
       broadcastRoom(room);
@@ -780,7 +790,7 @@ wss.on('connection', (ws) => {
   const player = {
     id: 'p' + nextId++, ws, name: '', room: null, slot: -1, role: null,
     x: 0, z: 0, r: 0, spawnX: 0, spawnZ: 0, act: false, actPrev: false, run: false, moving: false,
-    lastInput: 0, lastChat: 0, lastVoice: 0, color: 0, carry: 0, still: 0, hidden: false,
+    lastInput: 0, lastChat: 0, lastVoice: 0, color: 0, pigColor: DEFAULT_PIG_COLOR, shirtColor: DEFAULT_SHIRT_COLOR, carry: 0, still: 0, hidden: false,
     dashUntil: 0, dashReadyAt: 0, stunUntil: 0, trapReadyAt: 0
   };
   ws.isAlive = true;

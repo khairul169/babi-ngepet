@@ -1,6 +1,7 @@
 /* Minimal GLB (glTF 2.0 binary) loader for the optimized models in assets/models.
  * Supports:
  *  - skinned, animated characters: one skinned mesh (POSITION/NORMAL/TEXCOORD_0/JOINTS_0/WEIGHTS_0),
+ *    optionally with several primitives/materials (merged into geometry groups + material array),
  *    skin joints + inverse bind matrices and sampled T/R/S animation clips;
  *  - static props: any number of mesh nodes / primitives / materials (multi-material meshes included);
  *  - embedded WebP/PNG/JPEG textures (incl. EXT_texture_webp), PBR base color + normal map,
@@ -127,9 +128,65 @@
       }
 
       var firstMesh = json.meshes[0];
-      var firstPrim = firstMesh.primitives[0];
+      var skinnedPrims = firstMesh.primitives;
+      var firstPrim = skinnedPrims[0];
       var firstAttrs = firstPrim.attributes;
       var isSkinned = !!(json.skins && json.skins.length && firstAttrs.JOINTS_0 !== undefined && firstAttrs.WEIGHTS_0 !== undefined);
+      function concatArrays(list, Ctor) {
+        var total = 0, i;
+        for (i = 0; i < list.length; i++) total += list[i].length;
+        var out = new Ctor(total), off = 0;
+        for (i = 0; i < list.length; i++) { out.set(list[i], off); off += list[i].length; }
+        return out;
+      }
+      // skinned character with multiple primitives/materials: merge attributes + indices, keep geometry groups.
+      function makeMergedSkinnedGeometry(prims) {
+        var posL = [], nrmL = [], uvL = [], jiL = [], jwL = [], idxL = [], matIndices = [];
+        var vOff = 0, iOff = 0, groups = [];
+        for (var pi = 0; pi < prims.length; pi++) {
+          var prim = prims[pi], attrs = prim.attributes;
+          var p = readAccessor(json, bin, attrs.POSITION);
+          var n = attrs.NORMAL !== undefined ? readAccessor(json, bin, attrs.NORMAL) : null;
+          var tx = attrs.TEXCOORD_0 !== undefined ? readAccessor(json, bin, attrs.TEXCOORD_0) : null;
+          var jj = readAccessor(json, bin, attrs.JOINTS_0);
+          var ww = readAccessor(json, bin, attrs.WEIGHTS_0);
+          var vcount = p.length / 3;
+          posL.push(p);
+          if (n) nrmL.push(n);
+          if (tx) uvL.push(tx);
+          jiL.push(jj); jwL.push(ww);
+          var ix = prim.indices !== undefined ? readAccessor(json, bin, prim.indices) : null;
+          if (!ix) { ix = new Uint32Array(vcount); for (var q = 0; q < vcount; q++) ix[q] = q; }
+          var shifted = new Uint32Array(ix.length);
+          for (var k = 0; k < ix.length; k++) shifted[k] = ix[k] + vOff;
+          idxL.push(shifted);
+          groups.push({ start: iOff, count: shifted.length, material: matIndices.length });
+          matIndices.push(prim.material !== undefined ? prim.material : 0);
+          iOff += shifted.length; vOff += vcount;
+        }
+        var g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(concatArrays(posL, Float32Array), 3));
+        if (nrmL.length === prims.length) g.setAttribute('normal', new THREE.BufferAttribute(concatArrays(nrmL, Float32Array), 3));
+        if (uvL.length === prims.length) g.setAttribute('uv', new THREE.BufferAttribute(concatArrays(uvL, Float32Array), 2));
+        g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(concatArrays(jiL, Uint16Array), 4));
+        g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(concatArrays(jwL, Float32Array), 4));
+        g.setIndex(new THREE.BufferAttribute(concatArrays(idxL, Uint32Array), 1));
+        for (var gi = 0; gi < groups.length; gi++) {
+          var gr = groups[gi];
+          g.addGroup(gr.start, gr.count, gr.material);
+        }
+        var mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+        for (var mi = 0; mi < prims.length; mi++) {
+          var pa = json.accessors[prims[mi].attributes.POSITION];
+          if (!pa.min || !pa.max) continue;
+          for (var c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], pa.min[c]); mx[c] = Math.max(mx[c], pa.max[c]); }
+        }
+        var cx = (mn[0] + mx[0]) / 2, cy = (mn[1] + mx[1]) / 2, cz = (mn[2] + mx[2]) / 2;
+        var dx = mx[0] - mn[0], dy = mx[1] - mn[1], dz = mx[2] - mn[2];
+        g.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(dx * dx + dy * dy + dz * dz) * 0.5);
+        g.userData.shared = true;
+        return { geometry: g, materialIndices: matIndices };
+      }
 
       function makeGeometry(prim) {
         var attrs = prim.attributes;
@@ -152,15 +209,26 @@
         return g;
       }
 
-      var skinnedGeom = isSkinned ? makeGeometry(firstPrim) : null;
+      var skinnedGeom = null, skinnedMatIndices = null;
+      if (isSkinned) {
+        if (skinnedPrims.length > 1) {
+          var mergedSkinned = makeMergedSkinnedGeometry(skinnedPrims);
+          skinnedGeom = mergedSkinned.geometry;
+          skinnedMatIndices = mergedSkinned.materialIndices;
+        } else {
+          skinnedGeom = makeGeometry(firstPrim);
+        }
+      }
       var staticParts = [];
       var boundsMin = [1e9, 1e9, 1e9], boundsMax = [-1e9, -1e9, -1e9];
       function extendBounds(mn, mx) {
         for (var k = 0; k < 3; k++) { boundsMin[k] = Math.min(boundsMin[k], mn[k]); boundsMax[k] = Math.max(boundsMax[k], mx[k]); }
       }
       if (isSkinned) {
-        var pa0 = json.accessors[firstAttrs.POSITION];
-        extendBounds(pa0.min, pa0.max);
+        for (var sp0 = 0; sp0 < skinnedPrims.length; sp0++) {
+          var pa0 = json.accessors[skinnedPrims[sp0].attributes.POSITION];
+          if (pa0.min && pa0.max) extendBounds(pa0.min, pa0.max);
+        }
       } else {
         for (var mi2 = 0; mi2 < json.nodes.length; mi2++) {
           var nd = json.nodes[mi2];
@@ -283,9 +351,22 @@
             var inv = [];
             for (var q = 0; q < baseInverses.length; q++) inv.push(baseInverses[q].clone());
             skeleton = new THREE.Skeleton(bones, inv);
-            material = baseMats[firstPrim.material !== undefined ? firstPrim.material : 0].clone();
-            material.userData.shared = false;
-            mesh = new THREE.SkinnedMesh(skinnedGeom, material);
+            if (skinnedMatIndices && skinnedMatIndices.length > 1) {
+              var skMats = [];
+              for (var smi = 0; smi < skinnedMatIndices.length; smi++) {
+                var skSrc = baseMats[skinnedMatIndices[smi]] || baseMats[0];
+                var skClone = skSrc.clone();
+                skClone.userData.shared = false;
+                skMats.push(skClone);
+                materials.push(skClone);
+              }
+              material = skMats[0];
+              mesh = new THREE.SkinnedMesh(skinnedGeom, skMats);
+            } else {
+              material = baseMats[firstPrim.material !== undefined ? firstPrim.material : 0].clone();
+              material.userData.shared = false;
+              mesh = new THREE.SkinnedMesh(skinnedGeom, material);
+            }
             mesh.name = firstMesh.name || 'SkinnedMesh';
             mesh.frustumCulled = false;
             mesh.castShadow = true;
@@ -293,7 +374,7 @@
             root.add(mesh);
             mesh.bind(skeleton, new THREE.Matrix4());
             meshes.push(mesh);
-            materials.push(material);
+            if (!(skinnedMatIndices && skinnedMatIndices.length > 1)) materials.push(material);
           } else {
             var matClones = {}, meshList = [];
             for (var spi = 0; spi < staticParts.length; spi++) {
@@ -345,9 +426,13 @@
           function tint(color) {
             for (var k = 0; k < materials.length; k++) materials[k].color.set(color);
           }
+          function matByName(name) {
+            for (var k = 0; k < materials.length; k++) if (materials[k].name === name) return materials[k];
+            return null;
+          }
           return {
             root: root, mesh: mesh, meshes: meshes, skeleton: skeleton, bones: bones, boneMap: objects,
-            material: material, materials: materials, tint: tint,
+            material: material, materials: materials, mat: matByName, tint: tint,
             clips: clips.map(function (cl) { return cl.name; }), mixer: mixer, play: play, update: update
           };
         }

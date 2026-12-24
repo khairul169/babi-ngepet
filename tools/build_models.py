@@ -1,8 +1,8 @@
 """Build optimized GLBs for Babi Ngepet (characters, buildings, trees, props, foliage).
 
 Outputs (committed, mobile friendly):
-  assets/models/pig.glb           ~4.2k tris, 512px WebP, 17 joints, clips: Idle / Walk / Run / Act
-  assets/models/villager.glb      ~3.3k tris, 512px WebP, 23 joints, clips: Idle / Walk / Run
+  assets/models/pig.glb           ~4.8k tris, 2 mats (BoarFur/BoarGear), boar tusks + mane + male bits, 512px WebP, 17 joints, clips: Idle / Walk / Run / Act
+  assets/models/villager.glb      ~3.3k tris, 2 mats (Body/Shirt), 512px WebP, 23 joints, clips: Idle / Walk / Run
   assets/models/house.glb         ~3.5k tris, 512px WebP, static plaster village house
   assets/models/cabin.glb         ~4.2k tris, 7 materials, 256px WebP, wooden log cabin
   assets/models/shed.glb          ~2.1k tris, 6 materials, 256px WebP, blue worn shed
@@ -587,6 +587,57 @@ def retarget_villager(arm, ual_path):
                     pass
 
 
+
+def split_villager_shirt(obj):
+    """Split the white tank top into its own tintable 'Shirt' material (same atlas textures,
+    baseColorFactor white -> tinted in-engine per player in multiplayer)."""
+    log('=== split villager shirt ===')
+    me = obj.data
+    mat = me.materials[0]
+    mat.name = 'Body'
+    shirt = mat.copy(); shirt.name = 'Shirt'
+    me.materials.append(shirt)
+    nt = mat.node_tree
+    base_img = None
+    for n in nt.nodes:
+        if n.type == 'TEX_IMAGE' and n.image and any(l.to_socket.name == 'Base Color' for l in n.outputs['Color'].links):
+            base_img = n.image; break
+    if base_img is None:
+        raise RuntimeError('villager basecolor texture node not found')
+    W, H = base_img.size
+    px = np.array(base_img.pixels[:], dtype=np.float32).reshape(H, W, 4)
+    r, g, b = px[..., 0] * 255.0, px[..., 1] * 255.0, px[..., 2] * 255.0
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+    white = (lum > 122.0) & (sat < 58.0)
+    uvl = me.uv_layers.active.data
+    n_shirt = 0; n_body = 0
+    for poly in me.polygons:
+        li = list(poly.loop_indices)
+        uvs = np.array([[uvl[k].uv.x, uvl[k].uv.y] for k in li], dtype=np.float64)
+        c = poly.center
+        xlim = 0.15 if c.z < 0.05 else 0.17
+        cand = (-0.135 <= c.z <= 0.365) and (abs(c.x) <= xlim)
+        is_shirt = False
+        if cand:
+            samples = [uvs.mean(axis=0)]
+            for a in range(len(uvs)):
+                samples.append(uvs[a] * 0.6 + uvs[(a + 1) % len(uvs)] * 0.2 + uvs[(a + 2) % len(uvs)] * 0.2)
+            wvotes = 0
+            for (u, v) in samples:
+                col = min(W - 1, max(0, int((u % 1.0) * W)))
+                row = min(H - 1, max(0, int((v % 1.0) * H)))
+                if white[row, col]:
+                    wvotes += 1
+            is_shirt = wvotes >= (len(samples) + 1) // 2
+        poly.material_index = 1 if is_shirt else 0
+        if is_shirt:
+            n_shirt += 1
+        else:
+            n_body += 1
+    log('villager materials: body faces', n_body, 'shirt faces', n_shirt)
+
+
 def build_villager(ual_path):
     log('=== build villager ===')
     sc = reset_scene()
@@ -601,6 +652,7 @@ def build_villager(ual_path):
     # ~8.8k tris -> ~3.3k tris
     me = prep_mesh(obj, merge_dist=0.0006, ratio=0.38)
     optimize_material(obj, 'basecolor', 'normal')
+    split_villager_shirt(obj)
     # UV sanity: decimation keeps UVs; print bbox
     xs = [v.co.x for v in me.vertices]
     ys = [v.co.y for v in me.vertices]
@@ -904,6 +956,445 @@ def build_pig_actions(arm):
     reset_all_pose(arm)
 
 
+
+# ----------------------------------------------------------------------------------------------
+# BOAR FEATURES (dark wild-boar coat -> tintable fur material, tusks, dorsal mane, male bits)
+# ----------------------------------------------------------------------------------------------
+
+# Free atlas rectangles (Blender UV space: origin bottom-left) reserved for the new boar parts.
+BOAR_SWATCHES = {
+    # name: (u0, u1, v0, v1)  - usable UV rects inside the painted pixel rects below
+    'tusk': (0.973, 0.992, 0.616, 0.699),
+    'mane': (0.967, 0.990, 0.816, 0.885),
+    'hide': (0.161, 0.345, 0.982, 0.992),
+}
+# Painted pixel rects (x0, x1 inclusive, row0, row1 inclusive bottom-up) for the swatches.
+BOAR_SWATCH_RECTS = {
+    'tusk': (497, 509, 314, 359),
+    'mane': (494, 508, 417, 454),
+    'hide': (81, 178, 502, 509),
+}
+# Linear albedo factor of the pale fur detail texture (computed from the painted atlas) used
+# to calibrate the default BoarFur material tint and the in-game colour palette.
+BOAR_FUR_REF = (0.4465, 0.3930, 0.3251)
+BOAR_DEFAULT_TINT = (0.116, 0.084, 0.068)  # linear baseColorFactor -> dark charcoal-brown boar (~#60534b sRGB tint)
+
+
+def _boar_smooth(a, b, x):
+    t = np.clip((x - a) / (b - a), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _boar_blur(a, k):
+    out = a.astype(np.float32).copy()
+    for _ in range(k):
+        out = (out + np.roll(out, 1, 0) + np.roll(out, -1, 0) + np.roll(out, 1, 1) + np.roll(out, -1, 1)) / 5.0
+    return out
+
+
+def _boar_raster_pos(me, W, H):
+    """Rasterise the mesh into UV space -> per-texel 3D position (H rows bottom-up, W cols)."""
+    uvl = me.uv_layers.active.data
+    posbuf = np.zeros((H, W, 3), dtype=np.float32)
+    hit = np.zeros((H, W), dtype=bool)
+    for poly in me.polygons:
+        li = list(poly.loop_indices)
+        uvs = np.array([[uvl[k].uv.x, uvl[k].uv.y] for k in li], dtype=np.float64)
+        pts = np.array([me.vertices[me.loops[k].vertex_index].co[:] for k in li], dtype=np.float32)
+        for t in range(1, len(li) - 1):
+            tri = [0, t, t + 1]
+            u = uvs[tri, 0] * W; v = uvs[tri, 1] * H; p = pts[tri]
+            x0 = max(0, int(np.floor(u.min() - 0.5))); x1 = min(W - 1, int(np.ceil(u.max() + 0.5)))
+            y0 = max(0, int(np.floor(v.min() - 0.5))); y1 = min(H - 1, int(np.ceil(v.max() + 0.5)))
+            if x1 < x0 or y1 < y0:
+                continue
+            xs = (np.arange(x0, x1 + 1) + 0.5)[None, :]; ys = (np.arange(y0, y1 + 1) + 0.5)[:, None]
+            den = (v[1] - v[2]) * (u[0] - u[2]) + (u[2] - u[1]) * (v[0] - v[2])
+            if abs(den) < 1e-9:
+                continue
+            a = ((v[1] - v[2]) * (xs - u[2]) + (u[2] - u[1]) * (ys - v[2])) / den
+            b = ((v[2] - v[0]) * (xs - u[2]) + (u[0] - u[2]) * (ys - v[2])) / den
+            c = 1.0 - a - b
+            ins = (a >= -0.02) & (b >= -0.02) & (c >= -0.02)
+            if not ins.any():
+                continue
+            val = a[..., None] * p[0] + b[..., None] * p[1] + c[..., None] * p[2]
+            sub = posbuf[y0:y1 + 1, x0:x1 + 1]; subh = hit[y0:y1 + 1, x0:x1 + 1]
+            sub[ins] = val[ins]; subh[ins] = True
+    return posbuf, hit
+
+
+def _boar_skin_mask(px):
+    """Pink pig-skin texels (sRGB float 0..1 array HxWx4). Khaki sack/rope/hooves are excluded."""
+    r = px[..., 0] * 255.0; g = px[..., 1] * 255.0; b = px[..., 2] * 255.0
+    return (r - g > 15) & (r - b > 12) & (r > 88) & ((g - b) < 15)
+
+
+def boar_recolor_texture(obj):
+    """Repaint the pig atlas: pink skin -> pale neutral fur detail (tinted in-engine), keep sack/rope,
+    and paint new swatches for tusks / mane / scrotum. Returns (material, skin_mask)."""
+    mat = obj.data.materials[0]
+    nt = mat.node_tree
+    base_node = None
+    for n in nt.nodes:
+        if n.type == 'TEX_IMAGE' and n.image and any(l.to_socket.name == 'Base Color' for l in n.outputs['Color'].links):
+            base_node = n; break
+    if base_node is None:
+        raise RuntimeError('pig basecolor texture node not found')
+    img = base_node.image
+    W, H = img.size
+    px = np.array(img.pixels[:], dtype=np.float32).reshape(H, W, 4)
+    me = obj.data
+    skin = _boar_skin_mask(px)
+    posbuf, hit = _boar_raster_pos(me, W, H)
+    r, g, b = px[..., 0] * 255.0, px[..., 1] * 255.0, px[..., 2] * 255.0
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    t = np.clip((lum - 82.0) / (176.0 - 82.0), 0.0, 1.0)
+    v = 0.60 + 0.40 * t
+    x, y, z = posbuf[..., 0], posbuf[..., 1], posbuf[..., 2]
+    v *= 1.0 - 0.18 * _boar_smooth(-0.02, 0.18, z)        # darker dorsal coat
+    v *= 1.0 + 0.06 * _boar_smooth(0.0, -0.16, z)          # lighter belly
+    v *= 1.0 - 0.30 * _boar_smooth(-0.06, -0.28, z)        # darker lower legs
+    sn = np.array([-0.090, -0.489, 0.040], dtype=np.float32)
+    dist = np.sqrt((x - sn[0]) ** 2 + (y - sn[1]) ** 2 + (z - sn[2]) ** 2)
+    v *= 1.0 - 0.42 * _boar_smooth(0.085, 0.030, dist)     # dark snout
+    v *= 1.0 + 0.05 * _boar_smooth(-0.30, -0.42, y) * _boar_smooth(-0.02, 0.08, z)
+    rng = np.random.default_rng(20261225)
+    n1 = _boar_blur(rng.normal(0, 1, (H, W)), 2); n1 /= (n1.std() + 1e-6)
+    n2 = _boar_blur(rng.normal(0, 1, (H, W)), 7); n2 /= (n2.std() + 1e-6)
+    n3 = _boar_blur(rng.normal(0, 1, (H, W)), 4)
+    n3 = (n3 + np.roll(n3, 1, 0) + np.roll(n3, 2, 0) + np.roll(n3, 3, 0)) / 4.0; n3 /= (n3.std() + 1e-6)
+    ns = _boar_blur(rng.normal(0, 1, (H, W)), 2); ns /= (ns.std() + 1e-6)
+    v *= 1.0 + 0.045 * n1 + 0.050 * n2 + 0.048 * ns + 0.022 * n3
+    v = np.clip(v, 0.18, 1.12)
+    base_pale = np.array([218.0, 206.0, 189.0], dtype=np.float32)
+    fur = base_pale[None, None, :] * v[..., None]
+    warm = _boar_blur(rng.normal(0, 1, (H, W)), 3); warm /= (warm.std() + 1e-6)
+    fur[..., 0] *= 1.0 + 0.025 * warm
+    fur[..., 2] *= 1.0 - 0.035 * warm
+    out = px[..., :3] * 255.0
+    out[skin & ~hit] = base_pale * 0.8
+    m = skin & hit
+    out[m] = fur[m]
+    noise = rng.normal(0, 1, (H, W))
+    # tusk swatch: yellowed ivory at the root -> bright ivory tip, subtle growth rings
+    tx0, tx1, ty0, ty1 = BOAR_SWATCH_RECTS['tusk']
+    for col in range(tx0, tx1 + 1):
+        for row in range(ty0, ty1 + 1):
+            gg = (row - ty0) / float(ty1 - ty0); uc = (col - tx0) / float(tx1 - tx0)
+            c0 = np.array([176.0, 152.0, 104.0]); c1 = np.array([224.0, 208.0, 168.0]); c2 = np.array([248.0, 242.0, 224.0])
+            c = c0 + (c1 - c0) * (gg / 0.5) if gg < 0.5 else c1 + (c2 - c1) * ((gg - 0.5) / 0.5)
+            band = 1.0 - 0.045 * (0.5 + 0.5 * np.sin(gg * 22.0 + 0.6))
+            shade = 0.94 + 0.08 * np.cos((uc - 0.5) * math.pi)
+            out[row, col] = np.clip(c * band * shade, 0, 255)
+    # mane swatch: near-black roots -> pale grizzled bristle tips
+    mx0, mx1, my0, my1 = BOAR_SWATCH_RECTS['mane']
+    for col in range(mx0, mx1 + 1):
+        for row in range(my0, my1 + 1):
+            gg = (row - my0) / float(my1 - my0)
+            c0 = np.array([22.0, 17.0, 14.0]); c1 = np.array([50.0, 39.0, 29.0]); c2 = np.array([112.0, 90.0, 62.0])
+            c = c0 + (c1 - c0) * (gg / 0.55) if gg < 0.55 else c1 + (c2 - c1) * ((gg - 0.55) / 0.45)
+            n = noise[row, col] * 0.12 + noise[row // 3, (col * 3) % W] * 0.10
+            out[row, col] = np.clip(c * (1.0 + n), 0, 255)
+    # scrotum / dark hide swatch
+    hx0, hx1, hy0, hy1 = BOAR_SWATCH_RECTS['hide']
+    for col in range(hx0, hx1 + 1):
+        for row in range(hy0, hy1 + 1):
+            n = noise[row, col] * 0.07
+            c = np.array([74.0, 57.0, 48.0]) * (1.0 + n) * (1.04 - 0.08 * ((row - hy0) / float(hy1 - hy0)))
+            out[row, col] = np.clip(c, 0, 255)
+    px[..., :3] = np.clip(out, 0, 255) / 255.0
+    px[..., 3] = 1.0
+    # write out as PNG, reload + pack so the exporter embeds the repainted atlas
+    import tempfile
+    tmp = os.path.join(tempfile.gettempdir(), 'babi_boar_basecolor.png')
+    tmp_img = bpy.data.images.new('boar_tmp', width=W, height=H, alpha=False)
+    tmp_img.colorspace_settings.name = 'sRGB'
+    tmp_img.pixels = px.reshape(-1).astype(np.float32)
+    tmp_img.filepath_raw = tmp; tmp_img.file_format = 'PNG'; tmp_img.save()
+    new_img = bpy.data.images.load(tmp, check_existing=False)
+    new_img.name = 'boar_basecolor'
+    new_img.colorspace_settings.name = 'sRGB'
+    try:
+        new_img.pack()
+    except Exception as e:
+        log('boar pack warn', e)
+    base_node.image = new_img
+    try:
+        bpy.data.images.remove(tmp_img)
+    except Exception:
+        pass
+    bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+    if bsdf is not None:
+        bsdf.inputs['Roughness'].default_value = 0.90
+    mat.name = 'BoarFur'
+    return mat, skin
+
+
+def _boar_tube_faces(rings, root_center, tip, n_sides):
+    """Closed tube: rings (list of ring vertex index lists) + root centre + tip vertex."""
+    faces = []
+    for r in range(len(rings) - 1):
+        ra = rings[r]; rb = rings[r + 1]
+        for j in range(n_sides):
+            j2 = (j + 1) % n_sides
+            faces.append((ra[j], ra[j2], rb[j2]))
+            faces.append((ra[j], rb[j2], rb[j]))
+    for j in range(n_sides):
+        j2 = (j + 1) % n_sides
+        faces.append((root_center, rings[0][j2], rings[0][j]))
+        faces.append((tip, rings[-1][j], rings[-1][j2]))
+    return faces
+
+
+def build_boar_parts(P):
+    """Generate vertices/faces/UVs for tusks + mane tufts + scrotum in the pig mesh coordinate space.
+    Returns list of (verts[list of xyz], faces[list of tri], uvs[list per face of 3 uv], tag)."""
+    parts = []
+    ymin = P[:, 1].min()
+    T = P[P[:, 1] < ymin + 0.025].mean(axis=0)
+    hb = P[(P[:, 1] > -0.35) & (P[:, 1] < -0.28) & (np.abs(P[:, 0]) < 0.12) & (P[:, 2] > -0.06) & (P[:, 2] < 0.15)]
+    Hc = hb.mean(axis=0) if len(hb) else np.array([-0.045, -0.33, 0.075])
+    u = T - Hc; u = u / np.linalg.norm(u)
+    side = np.cross(np.array([0.0, 0.0, 1.0]), u); side = side / np.linalg.norm(side)
+    up = np.cross(u, side); up = up / np.linalg.norm(up)
+    if up[2] < 0:
+        up = -up
+    log('boar frame T', np.round(T, 3).tolist(), 'u', np.round(u, 3).tolist())
+
+    def frame_pt(t, h, back):
+        return T + (-u) * back + side * t + up * h
+
+    # ---------------- tusks (taring) ----------------
+    # control points: (lateral t, vertical h, back from snout tip, radius)
+    tusk_ctrl = [
+        (0.028, -0.048, 0.088, 0.0055),
+        (0.036, -0.054, 0.080, 0.0120),
+        (0.049, -0.056, 0.068, 0.0160),
+        (0.062, -0.046, 0.056, 0.0155),
+        (0.078, -0.027, 0.045, 0.0140),
+        (0.092, -0.004, 0.036, 0.0118),
+        (0.101, 0.020, 0.030, 0.0090),
+        (0.103, 0.042, 0.026, 0.0056),
+        (0.097, 0.059, 0.023, 0.0018),
+    ]
+    su0, su1, sv0, sv1 = BOAR_SWATCHES['tusk']
+    for sgn in (1.0, -1.0):
+        ctrls = np.array([frame_pt(sgn * t, h, bk) for (t, h, bk, r) in tusk_ctrl])
+        radii = np.array([r for (_, _, _, r) in tusk_ctrl])
+        # arc-length fractions for UV v
+        seg = np.linalg.norm(np.diff(ctrls, axis=0), axis=1)
+        cum = np.concatenate([[0.0], np.cumsum(seg)]); arc = cum / cum[-1]
+        n_sides = 6
+        verts = []; rings = []
+        for i, c in enumerate(ctrls):
+            tan = ctrls[min(i + 1, len(ctrls) - 1)] - ctrls[max(i - 1, 0)]
+            tan = tan / (np.linalg.norm(tan) + 1e-9)
+            e1 = np.cross(tan, side)
+            if np.linalg.norm(e1) < 1e-4:
+                e1 = np.cross(tan, up)
+            e1 = e1 / np.linalg.norm(e1)
+            e2 = np.cross(tan, e1); e2 = e2 / np.linalg.norm(e2)
+            ring = []
+            for j in range(n_sides):
+                ang = 2.0 * math.pi * j / n_sides
+                pos = c + e1 * (math.cos(ang) * radii[i]) + e2 * (math.sin(ang) * radii[i])
+                ring.append(len(verts)); verts.append(pos)
+            rings.append(ring)
+        root_c = len(verts); verts.append(ctrls[0] - (ctrls[1] - ctrls[0]) / (np.linalg.norm(ctrls[1] - ctrls[0]) + 1e-9) * radii[0] * 0.6)
+        tip_dir = ctrls[-1] - ctrls[-2]; tip_dir = tip_dir / (np.linalg.norm(tip_dir) + 1e-9)
+        tip = len(verts); verts.append(ctrls[-1] + tip_dir * radii[-1] * 1.4)
+        faces = _boar_tube_faces(rings, root_c, tip, n_sides)
+        faces = list(faces)
+        # UVs per face vertex
+        def uv_of(vi):
+            if vi == root_c or vi == tip:
+                return (su0 + (su1 - su0) * 0.5, sv0 if vi == root_c else sv1)
+            for ri, ring in enumerate(rings):
+                if vi in ring:
+                    j = ring.index(vi)
+                    return (su0 + (su1 - su0) * (j / float(n_sides)), sv0 + (sv1 - sv0) * float(arc[ri]))
+            return (su0, sv0)
+        uvs = [tuple(uv_of(vi) for vi in f) for f in faces]
+        parts.append((verts, faces, uvs, 'tusk'))
+
+    # ---------------- dorsal mane (jengger) ----------------
+    mu0, mu1, mv0, mv1 = BOAR_SWATCHES['mane']
+    tuft_ys = [-0.427, -0.407, -0.387, -0.367, -0.347, -0.327, -0.307, -0.287, -0.267, -0.247]
+    tuft_h = [0.030, 0.044, 0.057, 0.070, 0.080, 0.088, 0.092, 0.084, 0.072, 0.054]
+    tuft_sway = [0.06, -0.05, 0.05, -0.04, 0.05, -0.045, 0.04, -0.035, 0.03, -0.02]
+    n_sides = 5
+    for i, y0 in enumerate(tuft_ys):
+        sel = P[(np.abs(P[:, 1] - y0) < 0.02) & (np.abs(P[:, 0]) < 0.048) & (P[:, 2] > 0.05)]
+        if not len(sel):
+            sel = P[(np.abs(P[:, 1] - y0) < 0.03) & (np.abs(P[:, 0]) < 0.075) & (P[:, 2] > 0.05)]
+        if not len(sel):
+            continue
+        top = sel[np.argsort(sel[:, 2])[-4:]]
+        z_top = float(top[:, 2].max()); xc = float(top[:, 0].mean())
+        base = np.array([xc, y0, z_top - 0.016])
+        h = tuft_h[i]
+        dirv = np.array([tuft_sway[i], 0.82, 1.0]); dirv = dirv / np.linalg.norm(dirv)
+        e1 = np.cross(np.array([0.0, 1.0, 0.0]), dirv); e1 = e1 / (np.linalg.norm(e1) + 1e-9)
+        e2 = np.cross(dirv, e1); e2 = e2 / (np.linalg.norm(e2) + 1e-9)
+        a0 = 0.017; b0 = 0.015
+        ring_specs = [(0.0, 1.0, 1.0, 0.0), (0.42, 0.72, 0.68, 0.10), (0.78, 0.36, 0.34, 0.30)]
+        verts = []; rings = []
+        for (sf, ar, br, backoff) in ring_specs:
+            c = base + dirv * (h * sf) + np.array([0.0, backoff * h, 0.0])
+            ring = []
+            for j in range(n_sides):
+                ang = 2.0 * math.pi * j / n_sides
+                pos = c + e1 * (math.cos(ang) * a0 * ar) + e2 * (math.sin(ang) * b0 * br)
+                ring.append(len(verts)); verts.append(pos)
+            rings.append(ring)
+        root_c = len(verts); verts.append(base + np.array([0.0, 0.0, -0.004]))
+        tip = len(verts); verts.append(base + dirv * h + np.array([0.0, 0.52 * h, 0.0]))
+        faces = _boar_tube_faces(rings, root_c, tip, n_sides)
+        ring_v = {vi: (ri, ri_) for ri, ring in enumerate(rings) for ri_, vi in enumerate(ring)}
+        vfrac = {0: 0.0, 1: 0.45, 2: 0.80}
+        def uv_mane(vi):
+            if vi == root_c: return (mu0 + (mu1 - mu0) * 0.5, mv0)
+            if vi == tip: return (mu0 + (mu1 - mu0) * 0.5, mv1)
+            ri, j = ring_v[vi]
+            return (mu0 + (mu1 - mu0) * (j / float(n_sides)), mv0 + (mv1 - mv0) * vfrac[ri])
+        uvs = [tuple(uv_mane(vi) for vi in f) for f in faces]
+        parts.append((verts, faces, uvs, 'mane'))
+
+    # ---------------- male scrotum ----------------
+    hu0, hu1, hv0, hv1 = BOAR_SWATCHES['hide']
+    lobes = [((-0.060, 0.334, -0.232), (0.036, 0.046, 0.054)), ((0.008, 0.339, -0.230), (0.036, 0.046, 0.054))]
+    n_lon = 6; n_lat = 4
+    for (center, radii) in lobes:
+        cx, cy, cz = center; rx, ry, rz = radii
+        verts = []; faces = []; uvs = []
+        grid = []
+        for ilat in range(n_lat):
+            th = math.pi * (ilat + 1) / (n_lat + 1)   # 0 top .. pi bottom
+            row = []
+            for ilon in range(n_lon):
+                ph = 2.0 * math.pi * ilon / n_lon
+                pos = (cx + rx * math.sin(th) * math.cos(ph), cy + ry * math.sin(th) * math.sin(ph), cz + rz * math.cos(th))
+                row.append(len(verts)); verts.append(np.array(pos))
+            grid.append(row)
+        top_i = len(verts); verts.append(np.array([cx, cy, cz + rz]))
+        bot_i = len(verts); verts.append(np.array([cx, cy, cz - rz]))
+        def hide_uv(vi, ilon=None, ilat=None):
+            if ilon is None:
+                return (hu0 + (hu1 - hu0) * 0.5, hv0 + (hv1 - hv0) * (0.92 if vi == top_i else 0.08))
+            return (hu0 + (hu1 - hu0) * ((ilon + 0.5) / n_lon), hv0 + (hv1 - hv0) * (1.0 - (ilat + 1) / (n_lat + 1)))
+        for ilon in range(n_lon):
+            il2 = (ilon + 1) % n_lon
+            # top fan
+            f = (top_i, grid[0][ilon], grid[0][il2]); faces.append(f); uvs.append((hide_uv(top_i), hide_uv(grid[0][ilon], ilon, 0), hide_uv(grid[0][il2], il2, 0)))
+            # bands
+            for ilat in range(n_lat - 1):
+                a = grid[ilat][ilon]; b = grid[ilat][il2]; c = grid[ilat + 1][il2]; d = grid[ilat + 1][ilon]
+                faces.append((a, d, c)); uvs.append((hide_uv(a, ilon, ilat), hide_uv(d, ilon, ilat + 1), hide_uv(c, il2, ilat + 1)))
+                faces.append((a, c, b)); uvs.append((hide_uv(a, ilon, ilat), hide_uv(c, il2, ilat + 1), hide_uv(b, il2, ilat)))
+            # bottom fan
+            f = (bot_i, grid[n_lat - 1][il2], grid[n_lat - 1][ilon]); faces.append(f)
+            uvs.append((hide_uv(bot_i), hide_uv(grid[n_lat - 1][il2], il2, n_lat - 1), hide_uv(grid[n_lat - 1][ilon], ilon, n_lat - 1)))
+        parts.append((verts, faces, uvs, 'hide'))
+    return parts
+
+
+def add_boar_geometry(me):
+    """Append tusks, mane tufts and scrotum geometry into the pig mesh (bmesh)."""
+    P = np.array([v.co[:] for v in me.vertices], dtype=np.float64)
+    parts = build_boar_parts(P)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    uv_layer = bm.loops.layers.uv.verify()
+    new_faces = []
+    total_v = 0; total_t = 0
+    for (verts, faces, uvs, tag) in parts:
+        bvs = [bm.verts.new(tuple(float(c) for c in v)) for v in verts]
+        for f, fuv in zip(faces, uvs):
+            try:
+                face = bm.faces.new([bvs[i] for i in f])
+            except ValueError:
+                continue
+            face.smooth = True
+            for loop, uv in zip(face.loops, fuv):
+                loop[uv_layer].uv = (float(uv[0]), float(uv[1]))
+            new_faces.append(face)
+        total_v += len(verts); total_t += len(faces)
+    bm.normal_update()
+    bmesh.ops.recalc_face_normals(bm, faces=new_faces)
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+    log('boar features added:', total_v, 'verts,', total_t, 'tris')
+
+
+def _uv_in_swatch(u, v, key, pad=0.0):
+    u0, u1, v0, v1 = BOAR_SWATCHES[key]
+    return (u0 - pad) <= u <= (u1 + pad) and (v0 - pad) <= v <= (v1 + pad)
+
+
+def boar_split_materials(obj, skin_mask):
+    """Assign faces to BoarFur (tintable fur, material 0) vs BoarGear (sack/rope/tusks/mane/scrotum)."""
+    me = obj.data
+    mat = me.materials[0]
+    mat.name = 'BoarFur'
+    gear = mat.copy(); gear.name = 'BoarGear'
+    me.materials.append(gear)
+    H, W = skin_mask.shape
+    uvl = me.uv_layers.active.data
+    counts = [0, 0]
+    for poly in me.polygons:
+        li = list(poly.loop_indices)
+        uvs = np.array([[uvl[k].uv.x, uvl[k].uv.y] for k in li], dtype=np.float64)
+        # new geometry? all corner UVs in a swatch
+        tag = None
+        for key in BOAR_SWATCHES:
+            if all(_uv_in_swatch(u, v, key, pad=0.004) for u, v in uvs):
+                tag = key; break
+        if tag is not None:
+            poly.material_index = 1; counts[1] += 1
+            continue
+        # sample texture at centroid + 3 interior points
+        samples = [uvs.mean(axis=0)]
+        for a in range(len(uvs)):
+            samples.append(uvs[a] * 0.6 + uvs[(a + 1) % len(uvs)] * 0.2 + uvs[(a + 2) % len(uvs)] * 0.2)
+        votes = 0
+        for (u, v) in samples:
+            col = min(W - 1, max(0, int((u % 1.0) * W))); row = min(H - 1, max(0, int((v % 1.0) * H)))
+            if skin_mask[row, col]: votes += 1
+        skin = votes >= (len(samples) + 1) // 2
+        poly.material_index = 0 if skin else 1
+        counts[0 if skin else 1] += 1
+    log('boar materials: fur faces', counts[0], 'gear faces', counts[1])
+
+
+def patch_glb_base_colors(path, overrides):
+    """Patch material baseColorFactor values directly in the exported GLB JSON."""
+    import struct as _struct
+    import json as _json
+    b = open(path, 'rb').read()
+    jl = _struct.unpack_from('<I', b, 12)[0]
+    j = _json.loads(b[20:20 + jl].decode('utf-8'))
+    bin_chunk = b[20 + jl + 8:]
+    for m in j.get('materials', []):
+        ov = overrides.get(m.get('name'))
+        if ov:
+            pbr = m.setdefault('pbrMetallicRoughness', {})
+            if 'baseColorFactor' in ov:
+                pbr['baseColorFactor'] = [float(x) for x in ov['baseColorFactor']]
+            if 'roughnessFactor' in ov:
+                pbr['roughnessFactor'] = float(ov['roughnessFactor'])
+    js = _json.dumps(j, separators=(',', ':')).encode('utf-8')
+    js += b' ' * ((4 - len(js) % 4) % 4)
+    bin_pad = b'\x00' * ((4 - len(bin_chunk) % 4) % 4)
+    total = 12 + 8 + len(js) + 8 + len(bin_chunk) + len(bin_pad)
+    out = bytearray()
+    out += _struct.pack('<III', 0x46546C67, 2, total)
+    out += _struct.pack('<II', len(js), 0x4E4F534A) + js
+    out += _struct.pack('<II', len(bin_chunk) + len(bin_pad), 0x004E4942) + bin_chunk + bin_pad
+    open(path, 'wb').write(bytes(out))
+
+
 def build_pig():
     log('=== build pig ===')
     sc = reset_scene()
@@ -917,7 +1408,11 @@ def build_pig():
     log('raw pig:', obj.name, 'verts', len(obj.data.vertices), 'polys', len(obj.data.polygons))
     # ~20k tris -> ~4.2k tris
     me = prep_mesh(obj, merge_dist=0.0008, ratio=0.21)
-    optimize_material(obj, 'basecolor', 'normal', roughness=0.78)
+    optimize_material(obj, 'basecolor', 'normal', roughness=0.90)
+    # wild boar (babi hutan) look: dark coat, tusks, dorsal mane, male scrotum.
+    mat, skin_mask = boar_recolor_texture(obj)
+    add_boar_geometry(me)
+    boar_split_materials(obj, skin_mask)
     xs = [v.co.x for v in me.vertices]
     ys = [v.co.y for v in me.vertices]
     zs = [v.co.z for v in me.vertices]
@@ -925,9 +1420,30 @@ def build_pig():
     arm = make_armature('PigRig', PIG_BONES)
     P = np.array([v.co[:] for v in me.vertices], dtype=np.float64)
     weights = pig_weights(P)
+    # deterministic overrides for the added parts (classified by their swatch UVs)
+    uvl = me.uv_layers.active.data
+    vtag = {}
+    for poly in me.polygons:
+        if poly.material_index != 1:
+            continue
+        uvs = [(uvl[k].uv.x, uvl[k].uv.y) for k in poly.loop_indices]
+        if not all(_uv_in_swatch(u, v, 'tusk', 0.004) for u, v in uvs) and not all(_uv_in_swatch(u, v, 'hide', 0.004) for u, v in uvs):
+            continue
+        tag = 'tusk' if all(_uv_in_swatch(u, v, 'tusk', 0.004) for u, v in uvs) else 'hide'
+        for li in poly.loop_indices:
+            vtag[me.loops[li].vertex_index] = tag
+    for vi, tag in vtag.items():
+        if vi < len(weights):
+            weights[vi] = {'head': 1.0} if tag == 'tusk' else {'hips': 1.0}
+    log('boar weight overrides:', len(vtag), 'verts')
     bind_mesh(obj, arm, weights, list(PIG_BONES.keys()))
     build_pig_actions(arm)
-    export_glb(arm, obj, os.path.join(MODELS, 'pig.glb'))
+    out_path = os.path.join(MODELS, 'pig.glb')
+    export_glb(arm, obj, out_path)
+    patch_glb_base_colors(out_path, {
+        'BoarFur': {'baseColorFactor': BOAR_DEFAULT_TINT + (1.0,), 'roughnessFactor': 0.90},
+        'BoarGear': {'baseColorFactor': (1.0, 1.0, 1.0, 1.0), 'roughnessFactor': 0.85},
+    })
     return arm, obj
 
 
