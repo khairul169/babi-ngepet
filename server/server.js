@@ -30,8 +30,8 @@ const TICK_MS = 50;
 // movement / detection
 const SPEED = { babi: 5.4, hunter: 3.8, penjaga: 3.6 };
 const FRENZY_MULT = 1.25;
-const DASH_MULT = 1.55;
-const DASH_MS = 260;
+const DASH_MULT = 2.0;
+const DASH_MS = 420; // longer dash burst (~4.5 m)
 const DASH_CD = 4000;
 const DASH_CD_FRENZY = 2500;
 const ALARM_SEEN = 0.42;

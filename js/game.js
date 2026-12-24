@@ -2,24 +2,37 @@
 // URL WebSocket server multiplayer untuk produksi (frontend di GitHub Pages, server game di domain ini).
 // Bisa di-override lewat ?ws=wss://... atau localStorage (lihat mpUrlValue).
 const MP_PROD_WS_URL = 'wss://babi-ngepet-game.rul.sh/ws';
-// ---- performance tier (auto for phones/low-end devices; ?lowfx=1 or localStorage 'babi-lowfx'=1 forces it) ----
-let FORCE_LOW = false;
+// ---- graphics quality tier: Pengaturan → Kualitas grafis (default: High on desktop, Low on mobile) ----
+// Persisted as localStorage 'babi-quality' ('high' | 'low'); legacy 'babi-lowfx'=1 and ?lowfx=1 force Low.
+let QS_PARAMS = null;
 try {
-    FORCE_LOW = new URLSearchParams(location.search).get('lowfx') === '1' || localStorage.getItem('babi-lowfx') === '1';
+    QS_PARAMS = new URLSearchParams(location.search);
 }
 catch (_) { }
-const IS_COARSE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+const IS_COARSE = typeof matchMedia !== 'undefined' && (matchMedia('(pointer: coarse)').matches || (matchMedia('(hover: none)').matches && (navigator.maxTouchPoints || 0) > 0));
 document.body.classList.add(IS_COARSE ? 'touch' : 'desktop'); // desktop = smaller HUD + no touch controllers
 const CORES = navigator.hardwareConcurrency || 8;
 const MEM = navigator.deviceMemory || 8;
-const LOW_POWER = FORCE_LOW || IS_COARSE || CORES <= 2 || MEM <= 2;
-const VERY_LOW = FORCE_LOW || (IS_COARSE && (CORES <= 4 || MEM <= 4));
+const LOWFX_URL = !!(QS_PARAMS && QS_PARAMS.get('lowfx') === '1');
+let QUALITY = IS_COARSE ? 'low' : 'high';
+try {
+    const savedQ = localStorage.getItem('babi-quality');
+    if (savedQ === 'high' || savedQ === 'low')
+        QUALITY = savedQ;
+    else if (localStorage.getItem('babi-lowfx') === '1')
+        QUALITY = 'low';
+}
+catch (_) { }
+if (LOWFX_URL)
+    QUALITY = 'low';
+const LOW_POWER = QUALITY === 'low';
+const VERY_LOW = LOWFX_URL || (LOW_POWER && IS_COARSE && (CORES <= 4 || MEM <= 4));
 const R = new THREE.WebGLRenderer({ antialias: !LOW_POWER });
-// High-DPI phones have 3x screens: rendering at 1.25x (or 1x on low-end) cuts fragment work massively.
-R.setPixelRatio(Math.min(devicePixelRatio, VERY_LOW ? 1 : LOW_POWER ? 1.25 : 2));
-R.shadowMap.enabled = true;
+// High-DPI phones have 3x screens: Low caps DPR at 1x (0.85x on low-end), High at 2x.
+R.setPixelRatio(Math.min(devicePixelRatio, VERY_LOW ? 0.85 : LOW_POWER ? 1 : 2));
+R.shadowMap.enabled = !LOW_POWER; // shadows disabled on mobile/low-power (big GPU/fill-rate saving)
 R.shadowMap.type = THREE.PCFSoftShadowMap;
-R.shadowMap.autoUpdate = false; // throttled shadow updates (mobile perf)
+R.shadowMap.autoUpdate = false; // throttled shadow updates on desktop
 R.outputEncoding = THREE.sRGBEncoding;
 document.body.prepend(R.domElement);
 const FOG_COLOR = 0x0b101b;
@@ -33,39 +46,78 @@ resize();
 // ---- auto fullscreen: go fullscreen if not already, on window focus / tab visible / user gesture ----
 // Focus alone is not always a valid user activation (browsers may reject); the pointer/key listener fallback
 // catches the next real interaction, so this works reliably on desktop and mobile. Failures are silent.
-let fsPending = false;
+let fsPending = false, fsLastTry = 0, fsSeq = 0;
 const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
 function enterFullscreen() {
-    if (fsElement() || fsPending)
+    if (fsElement())
         return;
     const el = document.documentElement;
     if (!el)
         return;
     if (document.fullscreenEnabled === false && document.webkitFullscreenEnabled === false)
         return;
-    const req = el.requestFullscreen || el.webkitRequestFullscreen;
-    if (!req)
+    const t = performance.now();
+    // Ignore duplicate events from the same tap (pointerdown -> touchend -> click), but allow a later
+    // gesture to retry if the previous request was rejected (e.g. browsers that only accept click/touchend).
+    if (fsPending && t - fsLastTry < 80)
         return;
-    try {
-        const res = req.call(el);
-        if (res && typeof res.then === 'function') {
-            fsPending = true;
-            res.then(() => { fsPending = false; }, () => { fsPending = false; });
+    const fns = [];
+    if (typeof el.requestFullscreen === 'function')
+        fns.push(el.requestFullscreen.bind(el));
+    if (typeof el.webkitRequestFullscreen === 'function' && el.webkitRequestFullscreen !== el.requestFullscreen)
+        fns.push(el.webkitRequestFullscreen.bind(el));
+    if (!fns.length)
+        return;
+    fsPending = true;
+    fsLastTry = t;
+    const seq = ++fsSeq;
+    const done = () => { if (seq === fsSeq)
+        fsPending = false; };
+    const attempt = (i) => {
+        if (i >= fns.length) {
+            done();
+            return;
         }
-    }
-    catch (_) { }
+        let res;
+        try {
+            res = fns[i]();
+        }
+        catch (_) {
+            attempt(i + 1);
+            return;
+        }
+        if (res && typeof res.then === 'function')
+            res.then(done, () => attempt(i + 1));
+        else
+            done();
+    };
+    attempt(0);
+    // safety reset in case a browser leaves the request pending forever
+    setTimeout(() => { if (seq === fsSeq && !fsElement())
+        fsPending = false; }, 700);
 }
+// Request fullscreen on every kind of user gesture (mobile browsers differ: pointerdown / touchend / click);
+// also try on focus + tab visible (allowed in some browsers/standalone PWAs, silently ignored otherwise).
 addEventListener('focus', enterFullscreen);
 document.addEventListener('visibilitychange', () => { if (!document.hidden)
     enterFullscreen(); });
 addEventListener('pointerdown', enterFullscreen, { capture: true, passive: true });
+addEventListener('pointerup', enterFullscreen, { capture: true, passive: true });
+addEventListener('touchend', enterFullscreen, { capture: true, passive: true });
+addEventListener('click', enterFullscreen, { capture: true, passive: true });
 addEventListener('keydown', enterFullscreen, { capture: true, passive: true });
 addEventListener('dblclick', enterFullscreen, { capture: true, passive: true });
+// ---- block mobile long-press context menu on touch controls / canvas (holding Ngepet/Rawat/Garam must keep working) ----
+document.addEventListener('contextmenu', e => {
+    const t = e.target;
+    if (t && t.closest && t.closest('.p, button, canvas, #joy, #commbar'))
+        e.preventDefault();
+}, { capture: true });
 const hemi = new THREE.HemisphereLight(0x3f527a, 0x0b0908, 0.44);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xa8bccb, 0.55);
 sun.position.set(-8, 16, 4);
-sun.castShadow = true;
+sun.castShadow = !LOW_POWER;
 sun.shadow.mapSize.set(LOW_POWER ? 1024 : 2048, LOW_POWER ? 1024 : 2048);
 Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25 });
 // Kill shadow acne on curved/skinned surfaces (diagonal banding on the pig & villagers):
@@ -259,6 +311,11 @@ function flushBatches() {
 function addProp(model, x, z, s, rot = 0, parent) {
     if (!model)
         return null;
+    if (FERN_KEEP < 1 && (model === FERN_MODEL || model === FERN2_MODEL || model === MUSHROOM_MODEL)) {
+        const hx = x + OX, hz = z + OZ;
+        if (treeHash(hx * 1.9 + 5.1, hz * 2.3 - 3.7) > FERN_KEEP)
+            return null;
+    }
     if (isBatchedModel(model)) {
         batchRecs.push({ model: model, x: x + OX, z: z + OZ, rot: rot, s: s });
         return { batched: true };
@@ -386,7 +443,7 @@ function decorateWorld(data) {
         const extra = h.kind === 'shed' ? 0.85 : 0; // the blue shed is wider than the other houses
         const side = r1 < 0.5 ? 1 : -1;
         // yard tree in the alley beside the house: small variants + clearance check so canopies never clip roofs
-        if (r4 < 0.85) {
+        if (r4 < 0.85 * TREE_KEEP) {
             const use2 = !!TREE2_MODEL && treeHash(h.hx + r3 * 5.1, h.hz - r3 * 3.3) < 0.38;
             const model = use2 ? TREE2_MODEL : TREE_MODEL;
             const th = use2 ? 3.5 + r2 * 0.4 : 4.0 + r2 * 0.5;
@@ -411,27 +468,27 @@ function decorateWorld(data) {
         const fside = -side;
         const fx = fside * (3.55 + r3 * 0.25 + extra), fz = -0.6 + (r1 - 0.5) * 1.1;
         const fp = W(fx, fz);
-        if (inLevel(fp[0], fp[1])) {
+        if (treeHash(h.hx + 8.3, h.hz - 5.9) < FENCE_KEEP && inLevel(fp[0], fp[1])) {
             addProp(FENCE_MODEL, fp[0], fp[1], 1.0, rot);
-            if (r2 < 0.55) {
+            if (r2 < (VERY_LOW ? 0.25 : LOW_POWER ? 0.4 : 0.55)) {
                 const p2 = W(fx, fz + 2.3);
                 if (inLevel(p2[0], p2[1]))
                     addProp(r4 < 0.5 && FENCE_LONG_MODEL ? FENCE_LONG_MODEL : FENCE_MODEL, p2[0], p2[1], 1.0, rot);
             }
-            if (r4 < 0.4) {
+            if (!LOW_POWER && r4 < 0.4) {
                 const bp = W(-1.1 + r1 * 1.6, -3.55 - r2 * 0.35 - extra * 0.6);
                 if (inLevel(bp[0], bp[1]))
                     addProp(r2 < 0.4 && FENCE_LONG_MODEL ? FENCE_LONG_MODEL : FENCE_MODEL, bp[0], bp[1], 1.0, rot + Math.PI / 2);
             }
         }
         // occasional extra yard props: old clothes line or another parked moped
-        if (r1 > 0.74 && r3 > 0.32) {
+        if (r1 > 0.74 && r3 > 0.32 && (!LOW_POWER || treeHash(h.hx - 3.7, h.hz + 6.1) < 0.45)) {
             const cp = W(side * (4.35 + r2 * 0.25 + extra), 0.55 + (r4 - 0.5) * 0.6);
             if (inLevel(cp[0], cp[1]))
                 addProp(CLOTHES_MODEL, cp[0], cp[1], 1.0, rot);
             addProp(FERN2_MODEL, cp[0] + 1.1, cp[1] - 1.3, 0.5, r4 * 7);
         }
-        else if (r1 < 0.14 && r4 < 0.8) {
+        else if (!LOW_POWER && r1 < 0.14 && r4 < 0.8) {
             const sp = W(fside * (3.55 + r2 * 0.15 + extra), 2.0 + r3 * 0.5);
             if (inLevel(sp[0], sp[1]))
                 addProp(SCOOTER_MODEL, sp[0], sp[1], 1.0, rot + Math.PI / 2);
@@ -586,9 +643,16 @@ function warmUpScene() {
         R.compile(scene, cam);
     }
     catch (_) { }
-    R.shadowMap.needsUpdate = true;
+    if (R.shadowMap.enabled)
+        R.shadowMap.needsUpdate = true;
     R.render(scene, cam);
 }
+// Mobile/low-power vegetation density: fewer trees, fences and small plants to keep triangle counts down.
+const TREE_KEEP = VERY_LOW ? 0.35 : LOW_POWER ? 0.58 : 1;
+const FENCE_KEEP = VERY_LOW ? 0.45 : LOW_POWER ? 0.7 : 1;
+const FERN_KEEP = VERY_LOW ? 0.45 : LOW_POWER ? 0.68 : 1;
+const BOUNDARY_TREE_KEEP = VERY_LOW ? 0.45 : LOW_POWER ? 0.62 : 1;
+const LEAF_TREE_KEEP = VERY_LOW ? 0.4 : LOW_POWER ? 0.6 : 1;
 // Grass visuals are built once and shared across rounds (no texture reload / geometry re-upload each start).
 let grassTexCache = null, grassGeoCache = null, grassMatCache = null;
 function getGrassVisuals() {
@@ -641,8 +705,10 @@ function build(index, npcs = true, seed) {
             place(shedHouse, f.ox, f.oz);
         else if (f.t === 'garden')
             place(garden, f.ox, f.oz);
-        else if (f.t === 'clothes')
-            place(clothes, f.ox, f.oz);
+        else if (f.t === 'clothes') {
+            if (!LOW_POWER || treeHash(f.ox * 1.1 + 4.4, f.oz * 0.7 - 2.2) < (VERY_LOW ? 0.35 : 0.7))
+                place(clothes, f.ox, f.oz);
+        }
         else if (f.t === 'house')
             place(() => house(f.x, f.z, f.rot, f.mat === 'cream' ? creamM : wallM, f.kind || 'house'), f.ox, f.oz);
         else if (f.t === 'leaves') {
@@ -652,10 +718,12 @@ function build(index, npcs = true, seed) {
             const th = use2 ? 3.8 + f.len * 0.4 : 4.3 + f.len * 0.55;
             const offs = [[0, 0], [1.6, 0], [-1.6, 0], [0, 1.6], [0, -1.6], [1.6, 1.6], [-1.6, -1.6]];
             let placed = false;
-            for (const o of offs) {
-                if (addTreeLike(model, f.ox + o[0], f.oz + o[1], th, f.ox * 0.31 + f.oz * 0.17)) {
-                    placed = true;
-                    break;
+            if (LEAF_TREE_KEEP >= 1 || treeHash(f.ox * 1.7 - 3.1, f.oz * 1.3 + 5.7) < LEAF_TREE_KEEP) {
+                for (const o of offs) {
+                    if (addTreeLike(model, f.ox + o[0], f.oz + o[1], th, f.ox * 0.31 + f.oz * 0.17)) {
+                        placed = true;
+                        break;
+                    }
                 }
             }
             const h1 = treeHash(f.ox * 0.9 + 5.3, f.oz * 1.1 - 2.1);
@@ -671,7 +739,9 @@ function build(index, npcs = true, seed) {
         addProp(w.pillar ? WALL_PILLAR_MODEL : WALL_MODEL, w.x, w.z, WALL_SCALE, w.rot || 0);
     // Boundary trees use the real tree GLBs (height varies deterministically with b.len), with scattered ferns.
     for (const b of data.boundary) {
-        addTreeMix(b.x, b.z, 5.8 + (b.len - 2.5) * 2.2, b.x * 0.37 + b.z * 0.91);
+        if (BOUNDARY_TREE_KEEP >= 1 || treeHash(b.x * 1.3 + 2.7, b.z * 0.9 - 1.1) < BOUNDARY_TREE_KEEP) {
+            addTreeMix(b.x, b.z, 5.8 + (b.len - 2.5) * 2.2, b.x * 0.37 + b.z * 0.91);
+        }
         const hb = treeHash(b.x * 0.7 + 3.1, b.z * 1.3 - 1.7);
         if (hb < 0.45)
             addProp(hb < 0.24 ? FERN_MODEL : FERN2_MODEL, b.x + (hb < 0.12 ? 1.3 : -1.2), b.z + 0.8, 0.5 + hb * 0.7, hb * 20);
@@ -683,7 +753,7 @@ function build(index, npcs = true, seed) {
     // Grass tufts: cached sprite/geometry/material shared across rounds on crossed alpha-tested cards,
     // ONE InstancedMesh (4 tris/tuft, 1 draw call, no shadow pass). Thinned on mobile/low-end tiers.
     const gv = getGrassVisuals();
-    const grassSkip = VERY_LOW ? 4 : LOW_POWER ? 2 : 1;
+    const grassSkip = VERY_LOW ? 5 : LOW_POWER ? 3 : 1;
     const grassPts = data.grass.filter((g, gi) => gi % grassSkip === 0 && !data.solids.some((sd) => Math.abs(g.x - sd.x) < sd.w / 2 + 0.12 && Math.abs(g.z - sd.z) < sd.d / 2 + 0.12));
     const grassIm = new THREE.InstancedMesh(gv.geo, gv.mat, grassPts.length), go = new THREE.Object3D(), gcol = new THREE.Color();
     grassPts.forEach((g, i) => {
@@ -706,7 +776,8 @@ function build(index, npcs = true, seed) {
     // Ground mist + ghostly fireflies (cheap sprites / one Points draw call)
     mistSprites = [];
     const mb = data.bounds;
-    for (let i = 0; i < 18; i++) {
+    const mistN = LOW_POWER ? 10 : 18;
+    for (let i = 0; i < mistN; i++) {
         const h1 = treeHash(i * 3.7 + 1.1, 7.3), h2 = treeHash(i * 1.9 - 4.2, 2.7), h3 = treeHash(i * 5.1 + 2.2, 9.1);
         const x = (h1 * 2 - 1) * (mb.x - 1.5), z = mb.z + 2.5 + h2 * (3.5 - (mb.z + 2.5));
         const sm = new THREE.SpriteMaterial({ map: mistTex, color: 0x8ea2b8, transparent: true, opacity: 0.05 + h3 * 0.045, depthWrite: false, fog: false });
@@ -717,7 +788,7 @@ function build(index, npcs = true, seed) {
         world.add(sp);
         mistSprites.push(sp);
     }
-    const ffN = 46;
+    const ffN = LOW_POWER ? 22 : 46;
     fireflyBase = new Float32Array(ffN * 3);
     fireflyPhase = new Float32Array(ffN);
     for (let i = 0; i < ffN; i++) {
@@ -753,6 +824,15 @@ function build(index, npcs = true, seed) {
 const $ = (id) => document.getElementById(id);
 const keys = {}, joy = { x: 0, y: 0 };
 let run = false, act = false, state = 'menu', time = 0, got = 0, alarm = 0, prog = 0, walk = 0;
+// Sprint button on mobile toggles instead of holding; visual state is mirrored on the Lari button.
+function setRun(v) {
+    run = v;
+    const rb = document.getElementById('run');
+    if (rb) {
+        rb.classList.toggle('on', v);
+        rb.setAttribute('aria-pressed', v ? 'true' : 'false');
+    }
+}
 addEventListener('keydown', e => {
     const t = e.target;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
@@ -790,10 +870,12 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyV')
     pushToTalkUp(); });
 addEventListener('blur', () => { for (const k in keys)
-    keys[k] = false; run = act = false; pushToTalkUp(); });
+    keys[k] = false; setRun(false); act = false; pushToTalkUp(); });
 function hold(id, set) { const el = $(id); el.onpointerdown = e => { el.setPointerCapture(e.pointerId); set(true); }; el.onpointerup = el.onpointercancel = () => set(false); }
-hold('run', v => (run = v));
 hold('act', v => (act = v));
+const runBtn = $('run');
+runBtn.addEventListener('click', (e) => { e.preventDefault(); setRun(!run); runBtn.blur(); });
+runBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 const pad = $('joy'), knob = $('knob');
 const move = (e) => { if (!pad.hasPointerCapture(e.pointerId))
     return; const r = pad.getBoundingClientRect(); let x = (e.clientX - r.left) / r.width * 2 - 1, y = (e.clientY - r.top) / r.height * 2 - 1; const l = Math.max(1, Math.hypot(x, y)); joy.x = x / l; joy.y = y / l; knob.style.transform = `translate(${joy.x * 55}%,${joy.y * 55}%)`; };
@@ -840,10 +922,38 @@ function levels() {
     });
     button('Kembali', home);
 }
+function setQuality(q) {
+    if (q === QUALITY)
+        return;
+    try {
+        localStorage.setItem('babi-quality', q);
+        localStorage.removeItem('babi-lowfx');
+    }
+    catch (_) { }
+    try {
+        if (QS_PARAMS && QS_PARAMS.has('lowfx')) {
+            const u = new URL(location.href);
+            u.searchParams.delete('lowfx');
+            history.replaceState(null, '', u.toString());
+        }
+    }
+    catch (_) { }
+    location.reload(); // antialias/shadows/vegetation density are applied on boot
+}
 function settings() {
-    openScreen('sub', 'Pengaturan', 'Tingkat kesulitan');
+    openScreen('sub', 'Pengaturan', 'Tingkat kesulitan & kualitas grafis');
     const row = el('div', 'row');
     DIFF.forEach((d, i) => button(d.name, () => { save.diff = i; persist(); start(level, false); settings(); }, i === save.diff ? 'on' : '', row));
+    const qLabel = el('p', 'mpstatus', 'Kualitas grafis (ganti = muat ulang)');
+    qLabel.id = 'qlabel';
+    const qrow = el('div', 'row');
+    qrow.id = 'qualityrow';
+    button('Tinggi (High)', () => setQuality('high'), QUALITY === 'high' ? 'on' : '', qrow);
+    button('Rendah (Low)', () => setQuality('low'), QUALITY === 'low' ? 'on' : '', qrow);
+    const qdesc = el('p', 'mpstatus', QUALITY === 'low'
+        ? 'Rendah: tanpa bayangan & lebih ringan (default mobile).'
+        : 'Tinggi: bayangan & grafis lengkap (default desktop).');
+    qdesc.id = 'qualitydesc';
     const wipe = button('Hapus progres', () => { if (wipe.dataset.sure) {
         save.unlocked = 0;
         save.best = {};
@@ -889,6 +999,8 @@ async function start(i, run_ = true) {
     build(i);
     time = got = alarm = prog = peak = 0;
     spotted = false;
+    setRun(false);
+    act = false;
     pig.position.set(0, 0, 0);
     pig.rotation.y = 0;
     camYaw = 0;
@@ -2096,7 +2208,8 @@ function mpReset() {
     stopAmbience();
     for (const k in keys)
         keys[k] = false;
-    run = act = false;
+    setRun(false);
+    act = false;
     joy.x = joy.y = 0;
     knob.style.transform = '';
 }
@@ -2422,7 +2535,8 @@ async function startMultiplayer(msg) {
     updateCandleHud(M);
     $('dash').classList.remove('cool');
     $('act').classList.remove('cool');
-    run = act = false;
+    setRun(false);
+    act = false;
     joy.x = joy.y = 0;
     knob.style.transform = '';
     for (const k in keys)
@@ -2576,7 +2690,7 @@ function tryDash() {
     const now = performance.now();
     if (now < M.dashReadyAt || M.local.stun > 0 || act || keys.Space)
         return;
-    M.dashUntil = now + 260;
+    M.dashUntil = now + 420; // keep in sync with server DASH_MS (longer dash distance)
     M.dashReadyAt = now + (M.frenzy ? 2500 : 4000);
     M.dashSend = true;
 }
@@ -2602,7 +2716,7 @@ function updateMP(dt) {
     const stealing = isPig && using && !dashing;
     const base = isPig ? (M.frenzy ? 5.4 * 1.25 : 5.4) : isKeeper ? 3.6 : 3.8;
     const walk = isPig ? 2.4 : isKeeper ? 2.5 : 2.6;
-    const speed = isPig && (stealing || stunned) ? 0 : dashing ? base * 1.55 : running ? base : walk;
+    const speed = isPig && (stealing || stunned) ? 0 : dashing ? base * 2.0 : running ? base : walk; // keep in sync with server DASH_MULT
     const len = Math.hypot(side, fwd), amount = Math.min(1, len);
     let mx = 0, mz = 0;
     if (len > 0.1) {
@@ -3030,7 +3144,8 @@ function frame(now) {
     if (pigRig)
         pigRig.update(dt);
     for (const q of guards)
-        q.rig.update(dt);
+        if (!LOW_POWER || Math.hypot(q.g.position.x - pig.position.x, q.g.position.z - pig.position.z) < 26)
+            q.rig.update(dt);
     const focus = mode === 'multi' && mpFocus ? mpFocus : pig;
     const tx = focus.position.x, tz = focus.position.z, flat = Math.cos(camPitch), rise = Math.sin(camPitch);
     const ox = Math.sin(camYaw) * flat, oz = Math.cos(camYaw) * flat;
@@ -3157,7 +3272,7 @@ function frame(now) {
     }
     // Throttled shadow-map updates (16-20 fps, ~8 fps on low-power): big CPU/GPU saving vs every frame.
     shadowAcc += dt;
-    if (shadowReset || shadowAcc >= (LOW_POWER ? 0.11 : 0.05)) {
+    if (!LOW_POWER && (shadowReset || shadowAcc >= 0.05)) {
         shadowReset = false;
         shadowAcc = 0;
         sun.position.set(tx - 8, 16, tz + 4);

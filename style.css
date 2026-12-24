@@ -133,3 +133,8 @@ body.inmenu canvas{cursor:default!important}
 #objective[data-role="hunter"]{line-height:1.12}
 #objtext{min-width:0}
 #objicon{flex:0 0 auto;line-height:1}
+
+/* touch: no long-press callout/selection on controls; sprint toggle active state */
+canvas,button,.p,#joy{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+.p,#joy,#act,#dash,#run{touch-action:none}
+#run.on{background:#9a4a55;border-color:#f7b3b7;color:#fff;box-shadow:0 0 14px #f7b3b766}
