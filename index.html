@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Babi Ngepet</title>
+<meta name="claude:search" content="Babi Ngepet is a 3D stealth game. You play a pig at night in a village, collect money from five houses and avoid villagers with flashlights. Touch and keyboard controls.">
+<link rel="stylesheet" href="style.css">
+<body>
+<button id="pause" aria-label="Jeda" class="p c" style="left:calc(34*var(--u));top:calc(32*var(--u) + env(safe-area-inset-top,0px));width:calc(96*var(--u));height:calc(96*var(--u));font-size:calc(46*var(--u))">❚❚</button>
+<div class="p" id="score" style="left:calc(158*var(--u));top:calc(33*var(--u) + env(safe-area-inset-top,0px))"><div id="count"></div><div id="clock">⏱ <span id="time"></span></div></div>
+<div class="p" style="right:calc(18*var(--u));top:calc(40*var(--u) + env(safe-area-inset-top,0px));width:calc(356*var(--u));height:calc(90*var(--u));border-radius:calc(26*var(--u));font-size:calc(22*var(--u));display:flex;align-items:center;justify-content:center;gap:12px;text-align:center">Hindari ketahuan<br>sampai berhasil ngepet!<span style="font-size:calc(52*var(--u))"><img src="assets/icons/pig.svg" alt="" width="42" style="width:calc(62*var(--u))"></span></div>
+<div style="position:fixed;right:calc(18*var(--u));top:calc(142*var(--u) + env(safe-area-inset-top,0px));width:calc(356*var(--u));height:calc(10*var(--u));background:#0008"><div id="alarm" style="height:100%;width:0;background:#ff453a"></div></div>
+<div id="hint" style="position:fixed;left:0;right:0;top:22%;text-align:center;font-weight:700;text-shadow:0 2px 6px #000;pointer-events:none"></div>
+<div id="joy" class="p c" style="left:calc(62*var(--u));bottom:calc(102*var(--u) + env(safe-area-inset-bottom,0px));width:calc(298*var(--u));height:calc(298*var(--u));background:#0003"><u style="top:4%">▲</u><u style="bottom:4%">▼</u><u style="left:5%">◀</u><u style="right:5%">▶</u><div id="knob" style="width:39%;height:39%;border-radius:50%;background:#ccca"></div></div>
+<button id="run" class="p c" style="right:calc(34*var(--u));bottom:calc(277*var(--u) + env(safe-area-inset-bottom,0px));width:calc(146*var(--u));height:calc(146*var(--u))"><img src="assets/icons/run.svg" alt="">Lari</button>
+<button id="act" class="p c" style="right:calc(136*var(--u));bottom:calc(70*var(--u) + env(safe-area-inset-bottom,0px));width:calc(194*var(--u));height:calc(194*var(--u))"><img src="assets/icons/ngepet.svg" alt="">Ngepet</button>
+<div id="menu"><div><h1 id="title">Babi Ngepet</h1><p id="text">Curi uang dari 5 rumah (lingkaran kuning): berdiri di sana dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik.</p><button id="go">Mulai</button><p style="font-size:13px">W/S maju mundur, A/D samping, geser layar / Q E kamera, Shift lari, Spasi ngepet, Esc jeda</p></div></div>
+<script src="vendor/three.min.js"></script>
+<script src="js/models.js"></script>
+<script src="js/game.js"></script>
