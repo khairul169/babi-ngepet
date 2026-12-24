@@ -10,6 +10,7 @@ try {
 }
 catch (_) { }
 const IS_COARSE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+document.body.classList.add(IS_COARSE ? 'touch' : 'desktop'); // desktop = smaller HUD + no touch controllers
 const CORES = navigator.hardwareConcurrency || 8;
 const MEM = navigator.deviceMemory || 8;
 const LOW_POWER = FORCE_LOW || IS_COARSE || CORES <= 2 || MEM <= 2;
@@ -30,6 +31,37 @@ const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 150);
 const resize = () => { R.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); };
 addEventListener('resize', resize);
 resize();
+// ---- auto fullscreen: go fullscreen if not already, on window focus / tab visible / user gesture ----
+// Focus alone is not always a valid user activation (browsers may reject); the pointer/key listener fallback
+// catches the next real interaction, so this works reliably on desktop and mobile. Failures are silent.
+let fsPending = false;
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+function enterFullscreen() {
+    if (fsElement() || fsPending)
+        return;
+    const el = document.documentElement;
+    if (!el)
+        return;
+    if (document.fullscreenEnabled === false && document.webkitFullscreenEnabled === false)
+        return;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req)
+        return;
+    try {
+        const res = req.call(el);
+        if (res && typeof res.then === 'function') {
+            fsPending = true;
+            res.then(() => { fsPending = false; }, () => { fsPending = false; });
+        }
+    }
+    catch (_) { }
+}
+addEventListener('focus', enterFullscreen);
+document.addEventListener('visibilitychange', () => { if (!document.hidden)
+    enterFullscreen(); });
+addEventListener('pointerdown', enterFullscreen, { capture: true, passive: true });
+addEventListener('keydown', enterFullscreen, { capture: true, passive: true });
+addEventListener('dblclick', enterFullscreen, { capture: true, passive: true });
 const hemi = new THREE.HemisphereLight(0x3f527a, 0x0b0908, 0.44);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xa8bccb, 0.55);
@@ -518,6 +550,19 @@ loadingEl.id = 'loading';
 loadingEl.innerHTML = '<div class="ldbox"><div class="ldspin"></div><div id="ldtitle">Memuat…</div><div id="ldbar"><i id="ldfill"></i></div><div id="ldsub"></div></div>';
 document.body.appendChild(loadingEl);
 const ldTitleEl = document.getElementById('ldtitle'), ldFillEl = document.getElementById('ldfill'), ldSubEl = document.getElementById('ldsub');
+const plockHint = document.createElement('div');
+plockHint.id = 'plockhint';
+plockHint.textContent = '🖱 Klik layar untuk mengunci kursor (mouse)';
+document.body.appendChild(plockHint);
+let plockHintShown = null;
+function updatePointerLockPrompt() {
+    const want = typeof pointerLockSupported === 'function' && pointerLockSupported() && !isPointerLocked()
+        && (state === 'play' || state === 'mp' || state === 'mpwait') && !document.hidden && !chatEl.classList.contains('open');
+    if (want !== plockHintShown) {
+        plockHintShown = want;
+        plockHint.classList.toggle('show', want);
+    }
+}
 let prepSeq = 0, prepPending = false, shadowReset = true, shadowAcc = 0;
 function showLoading(title, sub = '', pct = 0) {
     loadingEl.classList.add('show');
@@ -712,19 +757,28 @@ let run = false, act = false, state = 'menu', time = 0, got = 0, alarm = 0, prog
 addEventListener('keydown', e => {
     const t = e.target;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) {
-        if (e.code === 'Escape')
+        if (e.code === 'Escape') {
             t.blur();
+            setChatOpen(false);
+        }
         return;
     }
+    if (!IS_COARSE && e.code === 'KeyT' && !e.repeat && mp && (state === 'mp' || state === 'mpwait' || state === 'end')) {
+        e.preventDefault();
+        setChatOpen(true);
+        return;
+    }
+    if (!IS_COARSE && e.code === 'KeyV' && !e.repeat)
+        pushToTalkDown();
     if (e.code === 'KeyF' && !e.repeat)
         tryDash();
-    if (e.code === 'KeyV' && !e.repeat && voice.active)
-        voiceToggleMute();
     keys[e.code] = true;
     if (e.code === 'Escape') {
         if (state === 'mp' || state === 'mpwait') {
             if (chatEl.classList.contains('open'))
                 setChatOpen(false);
+            else if (isPointerLocked())
+                exitPointerLock();
             else
                 leaveMP();
         }
@@ -734,9 +788,10 @@ addEventListener('keydown', e => {
     if (e.code.startsWith('Arrow') || e.code === 'Space')
         e.preventDefault();
 });
-addEventListener('keyup', e => (keys[e.code] = false));
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyV')
+    pushToTalkUp(); });
 addEventListener('blur', () => { for (const k in keys)
-    keys[k] = false; run = act = false; });
+    keys[k] = false; run = act = false; pushToTalkUp(); });
 function hold(id, set) { const el = $(id); el.onpointerdown = e => { el.setPointerCapture(e.pointerId); set(true); }; el.onpointerup = el.onpointercancel = () => set(false); }
 hold('run', v => (run = v));
 hold('act', v => (act = v));
@@ -804,7 +859,7 @@ function settings() {
     button('Kembali', home);
 }
 function help() {
-    openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Peta kampung diacak prosedural setiap kali kamu mulai. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin. Ambil minyak di titik hijau dan antar ke altar untuk stok; penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Riwayat chat teks tampil tanpa kotak di kiri bawah; tombol 💬 Chat & 🎙️ Suara ada di kanan atas (tekan 🎙️ Suara untuk mengaktifkan mic WebRTC, V / klik lagi untuk mute). Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
+    openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Peta kampung diacak prosedural setiap kali kamu mulai. Lari itu berisik. Geser layar untuk memutar kamera. Layar otomatis fullscreen saat jendela fokus atau disentuh/diklik (jika belum). Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): Tim Babi (1 Babi + 1 Penjaga Lilin) vs 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan — selama menyamar kamu 100% TAK TERLIHAT oleh Hunter (tapi jebakan garam & jejak mistis masih bisa mendeteksimu). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN (satu tim dengan Babi): jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang (hanya Penjaga yang bisa menyalakan lilin), dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Hunter tidak bisa menyalakan ulang lilin. Ambil minyak di titik hijau dan antar ke altar untuk stok; penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Tim Babi / Tim Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Riwayat chat teks tampil tanpa kotak di kiri bawah; tombol 💬 Chat & 🎙️ Suara ada di kanan atas. Desktop: T untuk buka chat, tahan V untuk Push-to-talk (mic WebRTC; klik 🎙️ Suara untuk toggle mute), klik layar untuk kunci mouse/kamera, Esc untuk lepas kunci/pause. Mobile: ketuk 💬 Chat / 🎙️ Suara. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
     button('Kembali', home);
 }
 function show(title, text, go) {
@@ -816,6 +871,8 @@ function show(title, text, go) {
 }
 async function start(i, run_ = true) {
     const token = ++prepSeq;
+    if (run_ && !IS_COARSE)
+        requestPointerLock(); // still inside the click gesture (acts immediately before first await)
     prepPending = true;
     mode = 'single';
     mp = null;
@@ -860,11 +917,13 @@ async function start(i, run_ = true) {
     hideLoading();
 }
 function pause() { if (state === 'play') {
+    unlockCursorForUI();
     state = 'pause';
     stopAmbience();
     show('Jeda', LEVELS[level].name, 'Lanjutkan');
 } }
 function finish() {
+    unlockCursorForUI();
     state = 'end';
     const id = `${save.diff}-${level}`, old = save.best[id];
     const stars = 1 + (peak < 0.5 ? 1 : 0) + (time <= LEVELS[level].par ? 1 : 0);
@@ -877,32 +936,92 @@ function finish() {
     show(last_ ? 'Tamat!' : 'Berhasil ngepet!', `${'★'.repeat(stars)} Waktu ${Math.floor(time)} detik (target ${LEVELS[last_ ? level : level - 1].par}).`, last_ ? 'Main lagi' : 'Level berikutnya');
 }
 const map = document.createElement('canvas');
-map.width = map.height = 140;
-map.style.cssText = 'position:fixed;right:8px;top:24%;width:18vmin;background:#0009;border-radius:8px';
+map.width = map.height = 160;
+map.style.cssText = 'position:fixed;right:8px;top:24%;width:18vmin;background:#0009;border:1px solid #ffffff38;border-radius:50%;box-sizing:border-box;box-shadow:0 2px 10px #0008';
 document.body.appendChild(map);
 map.id = 'map';
 $('alarm').parentElement.id = 'alarmbar';
 $('menu').style.zIndex = '2';
+// Rotating local radar: centered on the local player (blue marker), map rotates with the camera yaw,
+// with a translucent FOV wedge pointing up (camera forward = up).
 function radar() {
-    const c = map.getContext('2d'), k = 130 / Math.max(bounds.x * 2, 8 - bounds.z);
-    c.clearRect(0, 0, 140, 140);
-    const dot = (x, z, col, size = 6) => { c.fillStyle = col; c.fillRect(70 + x * k - size / 2, 135 + (z - 6) * k - size / 2, size, size); };
-    if (mode === 'multi' && mp) {
-        const M = mp, MPW = BABI_WORLD.MP, local = M.local, lx = local ? local.x : 0, lz = local ? local.z : 0;
-        const isHunterLocal = M.role === 'hunter';
-        const pigTeamLocal = !isHunterLocal; // Tim Babi = Babi + Penjaga Lilin
+    const c = map.getContext('2d'), RX = map.width, cx = RX / 2, cy = RX / 2, rad = RX / 2 - 3;
+    c.clearRect(0, 0, RX, RX);
+    const multi = mode === 'multi' && !!mp;
+    const M = mp, local = multi && M ? M.local : null;
+    const lx = multi ? (local ? local.x : 0) : pig.position.x;
+    const lz = multi ? (local ? local.z : 0) : pig.position.z;
+    const isHunterLocal = multi && !!M && M.role === 'hunter';
+    const viewRange = isHunterLocal ? 24 : 32; // world metres from center to radar edge
+    const k = (rad - 4) / viewRange;
+    const s = Math.sin(camYaw), co = Math.cos(camYaw);
+    // world -> rotated radar pixel (camera forward = up); optional clamping to the rim for off-screen markers
+    const project = (wx, wz, clamp = false) => {
+        const dx = wx - lx, dz = wz - lz;
+        let px = (dx * co - dz * s) * k, py = (dx * s + dz * co) * k;
+        const d = Math.hypot(px, py), maxR = rad - 5;
+        if (d > maxR) {
+            if (!clamp)
+                return null;
+            px = px / d * maxR;
+            py = py / d * maxR;
+        }
+        return [cx + px, cy + py];
+    };
+    const dot = (wx, wz, col, size = 6, clamp = false) => {
+        const p = project(wx, wz, clamp);
+        if (!p)
+            return null;
+        c.fillStyle = col;
+        c.fillRect(p[0] - size / 2, p[1] - size / 2, size, size);
+        return p;
+    };
+    c.save();
+    c.beginPath();
+    c.arc(cx, cy, rad, 0, Math.PI * 2);
+    c.clip();
+    // subtle range rings
+    c.strokeStyle = 'rgba(255,255,255,0.08)';
+    c.lineWidth = 1;
+    for (const rr of [0.45, 0.78]) {
+        c.beginPath();
+        c.arc(cx, cy, rad * rr, 0, Math.PI * 2);
+        c.stroke();
+    }
+    // FOV triangle/wedge pointing up (half-angle matches the detection cone ~0.55 rad)
+    const fovHalf = 0.55, fovR = rad;
+    const fg = c.createRadialGradient(cx, cy, 3, cx, cy, fovR);
+    fg.addColorStop(0, 'rgba(100,190,255,0.46)');
+    fg.addColorStop(0.6, 'rgba(70,160,255,0.16)');
+    fg.addColorStop(1, 'rgba(70,160,255,0)');
+    c.fillStyle = fg;
+    c.beginPath();
+    c.moveTo(cx, cy);
+    c.arc(cx, cy, fovR, -Math.PI / 2 - fovHalf, -Math.PI / 2 + fovHalf);
+    c.closePath();
+    c.fill();
+    c.strokeStyle = 'rgba(135,205,255,0.55)';
+    c.lineWidth = 1.3;
+    c.beginPath();
+    c.moveTo(cx, cy);
+    c.lineTo(cx + Math.cos(-Math.PI / 2 - fovHalf) * fovR, cy + Math.sin(-Math.PI / 2 - fovHalf) * fovR);
+    c.moveTo(cx, cy);
+    c.lineTo(cx + Math.cos(-Math.PI / 2 + fovHalf) * fovR, cy + Math.sin(-Math.PI / 2 + fovHalf) * fovR);
+    c.stroke();
+    if (multi && M) {
+        const MPW = BABI_WORLD.MP, pigTeamLocal = !isHunterLocal;
         // hunters have a more restricted radar (less vision / more fog)
         const houseRange = isHunterLocal ? 18 : 27;
         const teamRange = isHunterLocal ? 11 : 18;
         for (const h of houses)
             if (Math.hypot(h.x - lx, h.z - lz) < houseRange)
                 dot(h.x, h.z, h.done ? '#555' : '#ffd04a');
-        if (Math.hypot(MPW.candle.x - lx, MPW.candle.z - lz) < 30)
-            dot(MPW.candle.x, MPW.candle.z, '#ff9a3d', 8);
+        if (Math.hypot(MPW.candle.x - lx, MPW.candle.z - lz) < viewRange)
+            dot(MPW.candle.x, MPW.candle.z, '#ff9a3d', 8, true);
         for (let i = 0; i < MPW.oilSpots.length; i++) {
-            const s = MPW.oilSpots[i], active = M.oilActive[i] === undefined ? true : !!M.oilActive[i];
-            if (active && Math.hypot(s.x - lx, s.z - lz) < houseRange + 5)
-                dot(s.x, s.z, '#7cffb2', 5);
+            const sp = MPW.oilSpots[i], active = M.oilActive[i] === undefined ? true : !!M.oilActive[i];
+            if (active && Math.hypot(sp.x - lx, sp.z - lz) < houseRange + 5)
+                dot(sp.x, sp.z, '#7cffb2', 5);
         }
         for (const tr of M.traps)
             if (Math.hypot(tr[0] - lx, tr[1] - lz) < 20)
@@ -913,54 +1032,83 @@ function radar() {
             const d = Math.hypot(p.x - lx, p.z - lz);
             if (pigTeamLocal) {
                 if (p.role === 'hunter') {
-                    // enemies for Tim Babi (frenzy reveals every hunter)
                     if (M.frenzy || d < teamRange)
                         dot(p.x, p.z, '#ff453a', 6);
                 }
                 else if (d < houseRange) {
-                    dot(p.x, p.z, p.role === 'penjaga' ? '#ffd04a' : '#f2a6aa', 6); // Ally: Babi / Penjaga Lilin
+                    dot(p.x, p.z, p.role === 'penjaga' ? '#ffd04a' : '#f2a6aa', 6);
                 }
             }
             else if (p.role === 'hunter' && d < teamRange) {
-                dot(p.x, p.z, '#7ec8ff', 6); // teammates; pig & penjaga stay hidden from hunters
+                dot(p.x, p.z, '#7ec8ff', 6);
             }
         }
-        if (local)
-            dot(local.x, local.z, local.role === 'babi' ? '#f2a6aa' : local.role === 'penjaga' ? '#ffd04a' : '#ffffff', 6);
-        // ngepet ritual: hunters see a pulsing red marker on the house being robbed
+        // ngepet ritual: pulsing red marker on the house being robbed (clamped to the rim if off-screen)
         if (isHunterLocal && M.prog > 0 && M.stealHouse >= 0 && houses[M.stealHouse] && !houses[M.stealHouse].done) {
-            const hh = houses[M.stealHouse], px = 70 + hh.x * k, py = 135 + (hh.z - 6) * k, ph = (performance.now() % 600) / 600;
-            c.strokeStyle = `rgba(255,70,50,${0.9 - ph * 0.6})`;
-            c.lineWidth = 2.5;
-            c.beginPath();
-            c.arc(px, py, 3 + ph * 9, 0, Math.PI * 2);
-            c.stroke();
-            dot(hh.x, hh.z, '#ff3b30', 6);
+            const hh = houses[M.stealHouse], pp = project(hh.x, hh.z, true);
+            if (pp) {
+                const ph = (performance.now() % 600) / 600;
+                c.strokeStyle = `rgba(255,70,50,${0.9 - ph * 0.6})`;
+                c.lineWidth = 2.5;
+                c.beginPath();
+                c.arc(pp[0], pp[1], 3 + ph * 9, 0, Math.PI * 2);
+                c.stroke();
+                c.fillStyle = '#ff3b30';
+                c.fillRect(pp[0] - 3, pp[1] - 3, 6, 6);
+            }
         }
         // mystic trace / salt trap ping (blurred red ghost)
         if (M.ping) {
-            const px = 70 + M.ping.x * k, py = 135 + (M.ping.z - 6) * k, ph = (performance.now() % 700) / 700;
-            c.strokeStyle = `rgba(255,80,70,${0.8 - ph * 0.5})`;
-            c.lineWidth = 2;
-            c.beginPath();
-            c.arc(px, py, 4 + ph * 8, 0, Math.PI * 2);
-            c.stroke();
-            dot(M.ping.x, M.ping.z, 'rgba(255,90,80,0.75)', 5);
+            const pp = project(M.ping.x, M.ping.z, true);
+            if (pp) {
+                const ph = (performance.now() % 700) / 700;
+                c.strokeStyle = `rgba(255,80,70,${0.8 - ph * 0.5})`;
+                c.lineWidth = 2;
+                c.beginPath();
+                c.arc(pp[0], pp[1], 4 + ph * 8, 0, Math.PI * 2);
+                c.stroke();
+                c.fillStyle = 'rgba(255,90,80,0.75)';
+                c.fillRect(pp[0] - 2.5, pp[1] - 2.5, 5, 5);
+            }
         }
-        // fog-of-war overlay on radar (hunters see an even smaller revealed area)
-        const inner = isHunterLocal ? 17 : 26, outer = isHunterLocal ? 62 : 72;
-        const g = c.createRadialGradient(70, 75, inner, 70, 75, outer);
+        // soft fog vignette near the rim
+        const g = c.createRadialGradient(cx, cy, rad * 0.55, cx, cy, rad);
         g.addColorStop(0, 'rgba(8,12,28,0)');
-        g.addColorStop(isHunterLocal ? 0.55 : 0.7, 'rgba(8,12,28,0.5)');
-        g.addColorStop(1, 'rgba(8,12,28,0.92)');
+        g.addColorStop(isHunterLocal ? 0.48 : 0.62, 'rgba(8,12,28,0.32)');
+        g.addColorStop(1, 'rgba(8,12,28,0.82)');
         c.fillStyle = g;
-        c.fillRect(0, 0, 140, 140);
+        c.fillRect(0, 0, RX, RX);
     }
     else {
         houses.forEach(h => dot(h.x, h.z, h.done ? '#555' : '#ffd04a'));
         guards.forEach(q => dot(q.g.position.x, q.g.position.z, '#ff453a'));
-        dot(pig.position.x, pig.position.z, '#f2a6aa');
+        const g = c.createRadialGradient(cx, cy, rad * 0.55, cx, cy, rad);
+        g.addColorStop(0, 'rgba(8,12,28,0)');
+        g.addColorStop(0.62, 'rgba(8,12,28,0.3)');
+        g.addColorStop(1, 'rgba(8,12,28,0.8)');
+        c.fillStyle = g;
+        c.fillRect(0, 0, RX, RX);
     }
+    // center user position: bright blue marker with pulse ring (always centered, on top of everything)
+    const pulse = (performance.now() % 1300) / 1300;
+    c.strokeStyle = `rgba(61,165,255,${0.65 * (1 - pulse)})`;
+    c.lineWidth = 1.6;
+    c.beginPath();
+    c.arc(cx, cy, 6.5 + pulse * 9, 0, Math.PI * 2);
+    c.stroke();
+    c.fillStyle = '#071223';
+    c.beginPath();
+    c.arc(cx, cy, 6.2, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#3da5ff';
+    c.beginPath();
+    c.arc(cx, cy, 4.7, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.9)';
+    c.beginPath();
+    c.arc(cx - 1.3, cy - 1.3, 1.3, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
 }
 $('pause').onclick = () => { if (state === 'mp' || state === 'mpwait')
     leaveMP();
@@ -971,6 +1119,7 @@ $('go').onclick = () => { if (state === 'pause') {
     $('menu').hidden = true;
     document.body.classList.remove('inmenu');
     ambience();
+    requestPointerLock();
 }
 else
     start(level); play(sounds.oink); $('go').blur(); };
@@ -1176,7 +1325,7 @@ const chatInput = document.createElement('input');
 chatInput.id = 'chatinput';
 chatInput.className = 'inp';
 chatInput.maxLength = 160;
-chatInput.placeholder = 'Tulis chat…';
+chatInput.placeholder = IS_COARSE ? 'Tulis chat…' : 'Chat… (Enter kirim)';
 chatInput.autocomplete = 'off';
 const chatBtn = document.createElement('button');
 chatBtn.type = 'submit';
@@ -1207,11 +1356,15 @@ voiceOffBtn.textContent = '✕';
 voiceOffBtn.title = 'Matikan voice chat';
 const voiceStatusEl = document.createElement('span');
 voiceStatusEl.id = 'voicestatus';
+const keyHintEl = document.createElement('div');
+keyHintEl.id = 'keyhint';
+keyHintEl.textContent = 'T Chat · tahan V Push-to-talk · F Dash · Spasi Aksi';
 commBtns.appendChild(chatToggleBtn);
 commBtns.appendChild(voiceToggleBtn);
 commBtns.appendChild(voiceOffBtn);
 commBar.appendChild(commBtns);
 commBar.appendChild(voiceStatusEl);
+commBar.appendChild(keyHintEl);
 document.body.appendChild(commBar);
 const voiceAudioEl = document.createElement('div');
 voiceAudioEl.id = 'voiceaudios';
@@ -1219,7 +1372,8 @@ voiceAudioEl.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;po
 document.body.appendChild(voiceAudioEl);
 let chatUnread = 0;
 function updateChatToggle() {
-    chatToggleBtn.textContent = chatUnread > 0 ? `💬 Chat (${chatUnread})` : '💬 Chat';
+    const label = chatUnread > 0 ? `💬 Chat (${chatUnread})` : '💬 Chat';
+    chatToggleBtn.textContent = IS_COARSE ? label : `${label} [T]`;
     chatToggleBtn.classList.toggle('new', chatUnread > 0);
 }
 function setChatOpen(open) {
@@ -1267,6 +1421,7 @@ function renderChat() {
     chatLogEl.scrollTop = chatLogEl.scrollHeight;
 }
 const voice = { active: false, starting: false, muted: false, error: '', reqId: 0, localStream: null, peers: new Map(), remoteState: new Map() };
+let pttHeld = false, pttWasMuted = false; // desktop push-to-talk (hold V)
 // ICE: Cloudflare STUN fallback + short-lived Cloudflare Realtime TURN credentials from the game server.
 // The server generates/caches the credentials (CLOUDFLARE_TURN_TOKEN_ID / CLOUDFLARE_TURN_API_TOKEN in .env)
 // and exposes them at /turn-credentials, so the TURN secret never reaches the browser.
@@ -1570,10 +1725,12 @@ function updateVoiceUI() {
     if (voice.starting)
         voiceToggleBtn.textContent = '⏳…';
     else if (!voice.active)
-        voiceToggleBtn.textContent = '🎙️ Suara';
+        voiceToggleBtn.textContent = IS_COARSE ? '🎙️ Suara' : '🎙️ Suara [V]';
     else
-        voiceToggleBtn.textContent = voice.muted ? '🔇 OFF' : '🎙️ ON';
-    voiceToggleBtn.title = !voice.active ? 'Aktifkan voice chat WebRTC' : voice.muted ? 'Mikrofon bisu — klik / V untuk unmute' : 'Mikrofon aktif — klik / V untuk mute';
+        voiceToggleBtn.textContent = IS_COARSE ? (voice.muted ? '🔇 OFF' : '🎙️ ON') : (voice.muted ? '🔇 OFF [V]' : '🎙️ ON [V]');
+    voiceToggleBtn.title = IS_COARSE
+        ? (!voice.active ? 'Aktifkan voice chat WebRTC' : voice.muted ? 'Mikrofon bisu — klik untuk unmute' : 'Mikrofon aktif — klik untuk mute')
+        : (!voice.active ? 'Aktifkan voice chat WebRTC (atau tahan V untuk Push-to-talk)' : 'Tahan V untuk Push-to-talk · klik untuk ' + (voice.muted ? 'unmute' : 'mute'));
     voiceStatusEl.classList.toggle('err', !!voice.error);
     let full = '';
     if (voice.error)
@@ -1664,6 +1821,8 @@ function voiceToggleMute() {
 function voiceDisable(announce) {
     if (announce && (voice.active || voice.localStream))
         voiceSendState('off');
+    pttHeld = false;
+    pttWasMuted = false;
     voice.reqId++;
     for (const id of Array.from(voice.peers.keys()))
         closeVoicePeer(id);
@@ -1686,6 +1845,42 @@ voiceToggleBtn.onclick = () => { voiceToggleBtn.blur(); if (voice.starting)
 else
     void voiceEnable(); };
 voiceOffBtn.onclick = () => { voiceOffBtn.blur(); voiceDisable(true); };
+// desktop push-to-talk: hold V to transmit; if voice was off, the key press also enables the mic (user gesture)
+function pushToTalkDown() {
+    if (IS_COARSE || voice.starting)
+        return;
+    if (!voice.active) {
+        pttHeld = true;
+        pttWasMuted = true;
+        void voiceEnable().then(() => {
+            if (!voice.active) {
+                pttHeld = false;
+                pttWasMuted = false;
+                return;
+            }
+            if (pttHeld && voice.muted)
+                voiceToggleMute();
+            else if (!pttHeld && !voice.muted)
+                voiceToggleMute();
+        });
+        return;
+    }
+    pttHeld = true;
+    if (voice.muted) {
+        pttWasMuted = true;
+        voiceToggleMute();
+    }
+    else
+        pttWasMuted = false;
+}
+function pushToTalkUp() {
+    if (IS_COARSE || !pttHeld)
+        return;
+    pttHeld = false;
+    if (pttWasMuted && voice.active && !voice.muted)
+        voiceToggleMute();
+    pttWasMuted = false;
+}
 function clearMPLabels() {
     while (mpLabelList.length) {
         const l = mpLabelList.pop(), p = l.parent;
@@ -1837,6 +2032,7 @@ function mpClearUI() {
     clearMPLabels();
 }
 function mpReset() {
+    unlockCursorForUI();
     prepSeq++;
     prepPending = false;
     hideLoading();
@@ -2272,6 +2468,7 @@ function handleMPOver(m) {
     const M = mp;
     if (!M || M.over)
         return;
+    unlockCursorForUI();
     M.over = true;
     state = 'end';
     stopAmbience();
@@ -2541,8 +2738,77 @@ function updateMP(dt) {
 let camYaw = 0, camPitch = 0.25, camDist = 4.6, curDist = 4.6;
 const drags = new Map(), view = R.domElement;
 view.style.touchAction = 'none';
-view.onpointerdown = (e) => { view.setPointerCapture(e.pointerId); drags.set(e.pointerId, [e.clientX, e.clientY]); };
+// ---- desktop pointer lock: mouse-look for the third-person camera (touch keeps drag-to-look) ----
+const PLOCK_SENS_X = 0.0024, PLOCK_SENS_Y = 0.0019;
+function pointerLockElement() { return document.pointerLockElement || document.webkitPointerLockElement || null; }
+function isPointerLocked() { return !!view && pointerLockElement() === view; }
+function pointerLockSupported() { return !IS_COARSE && !!view && !!(view.requestPointerLock || view.webkitRequestPointerLock); }
+function requestPointerLock() {
+    if (!pointerLockSupported() || isPointerLocked())
+        return;
+    try {
+        const fn = view.requestPointerLock || view.webkitRequestPointerLock;
+        const res = fn.call(view);
+        if (res && typeof res.catch === 'function')
+            res.catch(() => { });
+    }
+    catch (_) { }
+}
+function exitPointerLock() {
+    if (!pointerLockElement())
+        return;
+    try {
+        const fn = document.exitPointerLock || document.webkitExitPointerLock;
+        if (fn)
+            fn.call(document);
+    }
+    catch (_) { }
+}
+function unlockCursorForUI() {
+    exitPointerLock();
+    document.body.classList.remove('plock');
+    if (view)
+        view.style.cursor = '';
+}
+document.addEventListener('pointerlockchange', () => {
+    const locked = isPointerLocked();
+    document.body.classList.toggle('plock', locked);
+    if (view)
+        view.style.cursor = locked ? 'none' : '';
+    if (!locked && state === 'play' && !prepPending)
+        pause(); // Esc in single-player releases mouse + pauses
+    updatePointerLockPrompt();
+});
+document.addEventListener('pointerlockerror', () => { updatePointerLockPrompt(); });
+document.addEventListener('mousemove', (e) => {
+    if (!isPointerLocked())
+        return;
+    if (state !== 'play' && state !== 'mp')
+        return;
+    const mx = e.movementX || 0, my = e.movementY || 0;
+    if (!mx && !my)
+        return;
+    camYaw -= mx * PLOCK_SENS_X;
+    camPitch = Math.max(-0.05, Math.min(1.1, camPitch + my * PLOCK_SENS_Y));
+});
+view.addEventListener('click', () => {
+    if (IS_COARSE)
+        return;
+    if (state === 'play' || state === 'mp' || state === 'mpwait') {
+        if (chatEl.classList.contains('open'))
+            setChatOpen(false);
+        requestPointerLock();
+    }
+});
+view.onpointerdown = (e) => {
+    if (isPointerLocked())
+        return;
+    view.setPointerCapture(e.pointerId);
+    drags.set(e.pointerId, [e.clientX, e.clientY]);
+};
 view.onpointermove = (e) => {
+    if (isPointerLocked())
+        return;
     const last_ = drags.get(e.pointerId);
     if (!last_ || (state !== 'play' && state !== 'mp'))
         return;
@@ -2812,6 +3078,7 @@ function frame(now) {
         sun.target.updateMatrixWorld();
         R.shadowMap.needsUpdate = true;
     }
+    updatePointerLockPrompt();
     radar();
     R.render(scene, cam);
     requestAnimationFrame(frame);

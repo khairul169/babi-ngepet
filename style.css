@@ -109,3 +109,20 @@ body.inmenu #ritualhud{display:none!important}
 #ldbar{width:min(72vw,300px);height:7px;border-radius:99px;background:#ffffff20;overflow:hidden}
 #ldfill{display:block;height:100%;width:0%;background:linear-gradient(90deg,#f2a6aa,#ffd04a);border-radius:99px;transition:width .12s linear}
 #ldsub{font-size:12px;color:#c9d3e8;min-height:1.2em;text-shadow:0 1px 4px #000}
+
+/* ---- desktop layout: smaller HUD scale, hide touch controllers, chat sits bottom-left ---- */
+body.desktop{--u:min(.052vw,.094vh,.8px)}
+body.desktop #joy,body.desktop #run,body.desktop #dash,body.desktop #act{display:none!important}
+body.desktop #chat{bottom:calc(34*var(--u) + env(safe-area-inset-bottom,0px));width:min(300px,34vw)}
+body.desktop.inmenu #chat{bottom:12px}
+body.desktop #map{width:15.5vmin!important}
+
+#plockhint{display:none;position:fixed;left:50%;bottom:calc(26*var(--u) + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:3;background:#0b0d12c8;border:1.5px solid #ffffff44;border-radius:999px;padding:6px 14px;font-size:12px;font-weight:700;color:#e6ecfa;pointer-events:none;white-space:nowrap;box-shadow:0 2px 10px #0008}
+#plockhint.show{display:block}
+body.touch #plockhint{display:none!important}
+
+#keyhint{display:none;font-size:10px;line-height:1.2;color:#dbe4f5;text-shadow:0 1px 3px #000,0 0 6px #000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(360px,48vw);text-align:right}
+body.desktop.mp #keyhint{display:block}
+body.inmenu #keyhint{display:none}
+body.plock canvas{cursor:none}
+body.inmenu canvas{cursor:default!important}

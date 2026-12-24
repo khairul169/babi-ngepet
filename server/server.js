@@ -448,9 +448,6 @@ function onMessage(player, raw) {
       if (!d || typeof d !== 'object') break;
       if (typeof d.st === 'string') {
         if (d.st !== 'on' && d.st !== 'muted' && d.st !== 'off') break;
-        const vt = now();
-        if (vt - (player.lastVoice || 0) < 30) break;
-        player.lastVoice = vt;
         const evt = { t: 'voice', from: player.id, d: { st: d.st } };
         for (const p of room.players) if (p !== player) send(p.ws, evt);
         break;
