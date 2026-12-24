@@ -535,6 +535,20 @@ function onClose(player) {
   queueStatus();
 }
 
+// ---- total online players count (open WebSocket connections) ----
+function onlineCount() {
+  let n = 0;
+  for (const c of wss.clients) if (c.readyState === 1) n++;
+  return n;
+}
+function broadcastOnline() {
+  const count = onlineCount();
+  const msg = JSON.stringify({ t: 'online', count });
+  for (const c of wss.clients) {
+    if (c.readyState === 1) { try { c.send(msg); } catch (_) {} }
+  }
+}
+
 /* ---------- game tick ---------- */
 
 setInterval(() => {
@@ -745,7 +759,13 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   if (u.pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, queue: queue.length, rooms: rooms.size, clients: wss.clients.size }));
+    res.end(JSON.stringify({ ok: true, queue: queue.length, rooms: rooms.size, clients: wss.clients.size, online: onlineCount() }));
+    return;
+  }
+  if (u.pathname === '/online') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify({ error: 'Method not allowed' })); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ online: onlineCount() }));
     return;
   }
   if (u.pathname === '/turn-credentials') {
@@ -797,8 +817,9 @@ wss.on('connection', (ws) => {
   ws.player = player;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', (data) => { try { onMessage(player, data); } catch (e) { console.error('message error:', e); } });
-  ws.on('close', () => onClose(player));
+  ws.on('close', () => { onClose(player); broadcastOnline(); });
   ws.on('error', () => {});
+  broadcastOnline();
 });
 
 server.listen(PORT, () => {

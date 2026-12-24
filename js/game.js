@@ -988,10 +988,56 @@ panel.id = 'panel';
 $('go').before(panel);
 function el(tag, cls, text = '', parent = panel) { const e = document.createElement(tag); e.className = cls; e.textContent = text; parent.appendChild(e); return e; }
 function button(label, fn, cls = '', parent = panel) { const b = el('button', 'btn ' + cls, label, parent); b.onclick = fn; return b; }
+// ---- total online players count: HTTP /online poll + live WS 'online' broadcasts ----
+let onlineCount = null, onlineReqId = 0;
+function onlineServerUrl() {
+    try {
+        const u = new URL(mpUrlValue());
+        u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+        u.pathname = u.pathname.replace(/\/ws\/?$/, '') + '/online';
+        u.search = '';
+        u.hash = '';
+        return u.toString();
+    }
+    catch (_) {
+        return '';
+    }
+}
+function renderOnline() {
+    const el = document.getElementById('online');
+    if (!el)
+        return;
+    el.style.display = state === 'menu' ? '' : 'none';
+    const off = onlineCount == null;
+    el.classList.toggle('off', off);
+    el.innerHTML = '<i class="dot"></i>' + (off ? 'Pemain online: --' : `${onlineCount} pemain online`);
+}
+function setOnlineCount(n) {
+    if (typeof n === 'number' && isFinite(n) && n >= 0) {
+        onlineCount = Math.floor(n);
+        renderOnline();
+    }
+}
+function refreshOnline() {
+    const url = onlineServerUrl();
+    if (!url) {
+        renderOnline();
+        return;
+    }
+    const req = ++onlineReqId;
+    fetch(url, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then((j) => {
+        if (req === onlineReqId && j && typeof j.online === 'number' && isFinite(j.online))
+            setOnlineCount(j.online);
+    }).catch(() => { });
+}
+setInterval(() => { if (state === 'menu' && !document.hidden)
+    refreshOnline(); }, 8000);
 function openScreen(name, title, text, go = '') {
     $('menu').hidden = false;
     $('menu').className = name;
     document.body.classList.add('inmenu');
+    renderOnline();
+    refreshOnline();
     $('title').textContent = title;
     $('text').textContent = text;
     $('go').textContent = go;
@@ -2386,6 +2432,7 @@ function mpReset() {
     scene.fog.far = 55;
     mpClearUI();
     stopAmbience();
+    refreshOnline();
     applyPigLook(myLook.pig);
     for (const k in keys)
         keys[k] = false;
@@ -2558,6 +2605,9 @@ function showMPRoom(m) {
 }
 function handleMP(m) {
     switch (m.t) {
+        case 'online':
+            setOnlineCount(m.count);
+            break;
         case 'queued':
             if (state !== 'mp' && state !== 'mpwait')
                 showMPQueue(m.count || 0, m.needed || 4);
