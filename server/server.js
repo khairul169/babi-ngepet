@@ -28,7 +28,7 @@ const CHAT_MAX = 160;
 const TICK_MS = 50;
 
 // movement / detection
-const SPEED = { babi: 5.4, hunter: 3.8, penjaga: 3.6 };
+const SPEED = { babi: 8.1, hunter: 3.8, penjaga: 3.6 }; // pig walk/run x1.5 (client walk 3.6 / run 8.1)
 const FRENZY_MULT = 1.25;
 const DASH_MULT = 2.0;
 const DASH_MS = 420; // longer dash burst (~4.5 m)

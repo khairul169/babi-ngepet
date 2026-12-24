@@ -739,15 +739,66 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyV') pushToTalkUp(); });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; setRun(false); act = false; pushToTalkUp(); });
-function hold(id: string, set: (v: boolean) => void) { const el = $(id); el.onpointerdown = e => { el.setPointerCapture(e.pointerId); set(true); }; el.onpointerup = el.onpointercancel = () => set(false); }
-hold('act', v => (act = v));
-const runBtn = $('run');
-runBtn.addEventListener('click', (e) => { e.preventDefault(); setRun(!run); runBtn.blur(); });
-runBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+// ---- multi-touch controls: one finger holding the stick must not block Run/Aksi/Dash. ----
+// Synthetic `click` is unreliable for a second finger while the joystick is held, so Run toggles on
+// pointerdown; all hold controls track released pointerIds on window and treat pointer capture as optional.
+const actPointers = new Set<number>();
+let joyPid: number | null = null;
 const pad = $('joy'), knob = $('knob');
-const move = (e: PointerEvent) => { if (!pad.hasPointerCapture(e.pointerId)) return; const r = pad.getBoundingClientRect(); let x = (e.clientX - r.left) / r.width * 2 - 1, y = (e.clientY - r.top) / r.height * 2 - 1; const l = Math.max(1, Math.hypot(x, y)); joy.x = x / l; joy.y = y / l; knob.style.transform = `translate(${joy.x * 55}%,${joy.y * 55}%)`; };
-pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); move(e); }; pad.onpointermove = move;
-pad.onpointerup = pad.onpointercancel = () => { joy.x = joy.y = 0; knob.style.transform = ''; };
+function clearHoldControls() {
+  actPointers.clear(); act = false;
+  joyPid = null; joy.x = joy.y = 0; knob.style.transform = '';
+}
+function endHoldPointer(e: PointerEvent) {
+  if (actPointers.delete(e.pointerId) && actPointers.size === 0) act = false;
+  if (e.pointerId === joyPid) { joyPid = null; joy.x = joy.y = 0; knob.style.transform = ''; }
+}
+addEventListener('pointerup', endHoldPointer, true);
+addEventListener('pointercancel', endHoldPointer, true);
+addEventListener('blur', clearHoldControls);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearHoldControls(); });
+// Aksi (Ngepet / Rawat / Garam): hold with any finger, independent of the joystick pointer.
+const actBtn = $('act');
+actBtn.addEventListener('pointerdown', (e: PointerEvent) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault();
+  actPointers.add(e.pointerId); act = true;
+  try { actBtn.setPointerCapture(e.pointerId); } catch (_) {}
+});
+actBtn.addEventListener('contextmenu', e => e.preventDefault());
+// Lari: toggle on pointerdown so a second finger works while the stick finger is still down.
+const runBtn = $('run');
+let runDownAt = 0;
+runBtn.addEventListener('pointerdown', (e: PointerEvent) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault();
+  runDownAt = performance.now();
+  setRun(!run);
+  try { runBtn.blur(); } catch (_) {}
+});
+runBtn.addEventListener('click', (e) => {
+  e.preventDefault();
+  if (performance.now() - runDownAt < 700) return; // already toggled on pointerdown
+  setRun(!run); // keyboard activation (Enter/Space on focused button)
+});
+runBtn.addEventListener('contextmenu', e => e.preventDefault());
+// Joystick: follow a single tracked pointerId on window (no reliance on pointer capture or pad-local moves).
+function joyMove(e: PointerEvent) {
+  if (e.pointerId !== joyPid) return;
+  const r = pad.getBoundingClientRect();
+  let x = (e.clientX - r.left) / r.width * 2 - 1, y = (e.clientY - r.top) / r.height * 2 - 1;
+  const l = Math.max(1, Math.hypot(x, y)); joy.x = x / l; joy.y = y / l;
+  knob.style.transform = `translate(${joy.x * 55}%,${joy.y * 55}%)`;
+}
+pad.addEventListener('pointerdown', (e: PointerEvent) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (joyPid !== null) return; // one steering finger at a time; other fingers stay free for buttons
+  e.preventDefault();
+  joyPid = e.pointerId;
+  try { pad.setPointerCapture(e.pointerId); } catch (_) {}
+  joyMove(e);
+});
+addEventListener('pointermove', (e: PointerEvent) => { if (e.pointerId === joyPid) joyMove(e); }, { passive: true });
 
 const panel = document.createElement('div'); panel.id = 'panel'; $('go').before(panel);
 function el(tag: string, cls: string, text = '', parent: HTMLElement = panel) { const e = document.createElement(tag); e.className = cls; e.textContent = text; parent.appendChild(e); return e; }
@@ -1931,8 +1982,8 @@ function updateMP(dt: number) {
   const dashing = isPig && nowP < M.dashUntil;
   const stunned = isPig && me.stun > 0;
   const stealing = isPig && using && !dashing;
-  const base = isPig ? (M.frenzy ? 5.4 * 1.25 : 5.4) : isKeeper ? 3.6 : 3.8;
-  const walk = isPig ? 2.4 : isKeeper ? 2.5 : 2.6;
+  const base = isPig ? (M.frenzy ? 8.1 * 1.25 : 8.1) : isKeeper ? 3.6 : 3.8; // pig speed x1.5
+  const walk = isPig ? 3.6 : isKeeper ? 2.5 : 2.6; // pig walk also x1.5
   const speed = isPig && (stealing || stunned) ? 0 : dashing ? base * 2.0 : running ? base : walk; // keep in sync with server DASH_MULT
   const len = Math.hypot(side, fwd), amount = Math.min(1, len);
   let mx = 0, mz = 0;
@@ -2151,7 +2202,7 @@ function update(dt: number) {
   const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joy.y;
   camYaw += ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 2 * dt;
   const running = run || keys.ShiftLeft || keys.ShiftRight, stealing = act || keys.Space;
-  const len = Math.hypot(side, fwd), amount = Math.min(1, len), speed = stealing ? 0 : running ? 4.6 : 2.2;
+  const len = Math.hypot(side, fwd), amount = Math.min(1, len), speed = stealing ? 0 : running ? 6.9 : 3.3; // pig walk/run speed x1.5
   let mx = 0, mz = 0;
   if (len > 0.1) {
     mx = (-Math.sin(camYaw) * fwd + Math.cos(camYaw) * side) / len; mz = (-Math.cos(camYaw) * fwd - Math.sin(camYaw) * side) / len;

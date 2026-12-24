@@ -39,8 +39,9 @@ If you serve the client separately on localhost (e.g. `npx serve .` on port 3000
 The top-right objective box is role-specific in multiplayer: Babi keeps `Hindari ketahuan sampai berhasil ngepet!`, Penjaga shows `Jaga lilin tetap menyala! Isi minyak & redam angin.` (🕯️), and Hunter shows `Gagalkan Ngepet! Senter Babi, pasang garam & hancurkan minyak.` (🔦). Role objectives use a slightly smaller fitted font (21u / 19u) so they stay inside the HUD box on mobile and desktop.
 
 **🐷 Babi Ngepet (Tim Babi)**
+- **Pig speed (×1.5)**: walk 3.3 m/s single-player / 3.6 m/s multiplayer, run 6.9 m/s single-player / 8.1 m/s multiplayer (hunters/keeper unchanged; frenzy +25% still applies; dash is 2× run speed).
 - Steal 5 houses by standing in the yellow circles and holding `Ngepet` (Space / button) for 3 seconds each, within 4 minutes.
-- **Dash** (`F` key / Dash button, 4s cooldown; 2.5s during frenzy): fast ~4.5 m burst (420 ms at 2× speed, server-validated), can also be used while idle to dash toward your facing direction. Can't steal while dashing.
+- **Dash** (`F` key / Dash button, 4s cooldown; 2.5s during frenzy): fast ~6.8 m burst (420 ms at 2× pig run speed, server-validated), can also be used while idle to dash toward your facing direction. Can't steal while dashing.
 - **Menyamar jadi bayangan**: stand still (not moving, not performing Ngepet) for ~1.1s to turn into a shadow. While the cloak is active the pig is **completely invisible to Hunters**: no flashlight/cone detection, no proximity detection, no hearing, and the pig avatar is hidden from Hunter clients. Moving, performing Ngepet, or getting stunned breaks the disguise. Salt traps and mystic trace pings still reveal it (those are not hunter vision).
 - **Jejak mistis**: as you steal houses and time passes, your mystic trace rises. Above 45% trace the server periodically emits a blurred red ping on the hunters' radar and in the world for ~2.6s.
 - If the candle stays out for 10s → **FRENZY**: +25% speed, reduced dash cooldown, and the pig's radar reveals all Hunters everywhere. Relighting the candle ends frenzy.
@@ -195,4 +196,4 @@ npx -p typescript@5.6.3 tsc src/game.ts --target es2019 --lib dom,es2019 --stric
 
 `js/glb.js` is plain ES5 JavaScript (no build step). The multiplayer server's static file handler includes `.glb` (`model/gltf-binary`) and `.webp` MIME types.
 
-**Cache busting:** `index.html` loads local CSS/JS with a version query (`style.css?v=20261225-5`, `js/layout.js?v=20261225-5`, `js/glb.js?v=20261225-5`, `js/game.js?v=20261225-5`), and `bootModels()` appends `?v=20261225-5` (`MODEL_V`) to every model GLB URL so updated models/textures are not served from the HTTP cache. Bump both version values whenever shipping client/model changes so GitHub Pages/browser caches pick up the new files immediately.
+**Cache busting:** `index.html` loads local CSS/JS with a version query (`style.css?v=20261225-6`, `js/layout.js?v=20261225-6`, `js/glb.js?v=20261225-6`, `js/game.js?v=20261225-6`), and `bootModels()` appends `?v=20261225-5` (`MODEL_V`) to every model GLB URL so updated models/textures are not served from the HTTP cache. Bump the CSS/JS `?v=` value (currently `20261225-6`) when shipping client changes and `MODEL_V` (currently `20261225-5`) when model GLBs change so GitHub Pages/browser caches pick up the new files immediately.
