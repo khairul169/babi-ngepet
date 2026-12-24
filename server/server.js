@@ -28,7 +28,7 @@ const CHAT_MAX = 160;
 const TICK_MS = 50;
 
 // movement / detection
-const SPEED = { babi: 8.1, hunter: 3.8, penjaga: 3.6 }; // pig walk/run x1.5 (client walk 3.6 / run 8.1)
+const SPEED = { babi: 8.1, hunter: 4.56, penjaga: 4.32 }; // pig walk/run x1.5; villagers/humans x1.2 (hunter 3.8->4.56, keeper 3.6->4.32)
 const FRENZY_MULT = 1.25;
 const DASH_MULT = 2.0;
 const DASH_MS = 420; // longer dash burst (~4.5 m)
@@ -547,7 +547,8 @@ function onMessage(player, raw) {
         if (player.stamina <= 0) player.sprintLock = true;
         else if (player.sprintLock && player.stamina >= 0.999) player.sprintLock = false;
       }
-      player.run = sprinting && !player.sprintLock;
+      // Babi: run flag only while actually sprinting (cleared when stamina-locked). Humans/villagers: forward run intent.
+      player.run = isBabi ? (sprinting && !player.sprintLock) : wantRun;
       player.lastInput = t;
       break;
     }

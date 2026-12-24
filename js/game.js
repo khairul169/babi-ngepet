@@ -616,7 +616,7 @@ function guard(path, shirt) {
 }
 let guards = [];
 const LEVELS = BABI_WORLD.LEVELS;
-const DIFF = [{ name: 'Mudah', rate: 0.55, speed: 1.05, range: 5 }, { name: 'Normal', rate: 0.85, speed: 1.35, range: 6 }, { name: 'Sulit', rate: 1.35, speed: 1.75, range: 7 }];
+const DIFF = [{ name: 'Mudah', rate: 0.55, speed: 1.26, range: 5 }, { name: 'Normal', rate: 0.85, speed: 1.62, range: 6 }, { name: 'Sulit', rate: 1.35, speed: 2.1, range: 7 }]; // villager guard speed x1.2
 const KEY = 'babi-ngepet-v1';
 const save = { unlocked: 0, diff: 1, best: {} };
 try {
@@ -3106,8 +3106,8 @@ function updateMP(dt) {
     const dashing = isPig && nowP < M.dashUntil;
     const stunned = isPig && me.stun > 0;
     const stealing = isPig && using && !dashing;
-    const base = isPig ? (M.frenzy ? 8.1 * 1.25 : 8.1) : isKeeper ? 3.6 : 3.8; // pig speed x1.5
-    const walk = isPig ? 3.6 : isKeeper ? 2.5 : 2.6; // pig walk also x1.5
+    const base = isPig ? (M.frenzy ? 8.1 * 1.25 : 8.1) : isKeeper ? 4.32 : 4.56; // pig x1.5; villager/human run x1.2 (keeper 3.6->4.32, hunter 3.8->4.56)
+    const walk = isPig ? 3.6 : isKeeper ? 3.0 : 3.12; // pig walk x1.5; villager/human walk x1.2
     const speed = isPig && (stealing || stunned) ? 0 : dashing ? base * 2.0 : running ? base : walk; // keep in sync with server DASH_MULT
     const len = Math.hypot(side, fwd), amount = Math.min(1, len);
     let mx = 0, mz = 0;
