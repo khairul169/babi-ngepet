@@ -199,6 +199,7 @@ let run = false, act = false, state = 'menu', time = 0, got = 0, alarm = 0, prog
 addEventListener('keydown', e => {
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) { if (e.code === 'Escape') (t as HTMLInputElement).blur(); return; }
+  if (e.code === 'KeyF' && !e.repeat) tryDash();
   keys[e.code] = true; if (e.code === 'Escape') { if (state === 'mp' || state === 'mpwait') leaveMP(); else pause(); } if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
 });
 addEventListener('keyup', e => (keys[e.code] = false));
@@ -243,7 +244,7 @@ function settings() {
   button('Kembali', home);
 }
 function help() {
-  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): 1 Babi vs 3 Hunter. Babi mencuri 5 rumah dengan menahan Ngepet. Hunter menyorot Babi dengan senter (geser kamera untuk mengarahkan senter). Alarm penuh = Hunter menang, 5 rumah dicuri atau waktu habis = Babi menang.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Babi / Hunter), lalu ronde berikutnya mulai otomatis dengan Babi yang diacak ulang. Ada chat di pojok kiri bawah. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
+  openScreen('sub', 'Cara main', 'Berdiri di lingkaran kuning dan tahan Ngepet. Hindari cahaya senter. Lari itu berisik. Geser layar untuk memutar kamera. Keyboard: WASD, Q/E kamera, Shift, Spasi, Esc.\n\nMultiplayer (4 pemain): 1 Babi, 1 Penjaga Lilin, 2 Hunter.\n• BABI: curi 5 rumah dengan menahan Ngepet. Diam 1 detik untuk menyamar jadi bayangan (sulit dilihat). Tekan F / tombol Dash untuk lari cepat sesaat. Makin banyak mencuri, jejak mistis makin kuat sehingga posisimu terdeteksi.\n• PENJAGA LILIN: jaga nyala lilin di altar tengah kampung. Tekan Rawat di dekat lilin untuk mengisi minyak / menyalakan ulang, dan tahan untuk meneduhkan lilin saat angin kencang. Kalau lilin padam terlalu lama, Babi masuk FRENZY (lebih cepat & melihat semua Hunter).\n• HUNTER: sorot Babi dengan senter (geser kamera). Tekan Garam untuk memasang jebakan garam yang menjebak & menandai Babi. Ambil minyak di titik hijau dan antar ke altar untuk stok Penjaga Lilin. Penglihatan Hunter dibatasi kabut lebih pekat.\n\nSetiap room adalah seri beberapa ronde: pemenang ronde menambah skor timnya (Babi / Hunter), lalu ronde berikutnya mulai otomatis dengan peran diacak ulang. Ada chat di pojok kiri bawah. Keluar di tengah seri akan mengakhiri seri untuk semua pemain.');
   button('Kembali', home);
 }
 function show(title: string, text: string, go: string) {
@@ -270,26 +271,50 @@ const map = document.createElement('canvas'); map.width = map.height = 140; map.
 $('menu').style.zIndex = '2';
 function radar() {
   const c = map.getContext('2d')!, k = 130 / Math.max(bounds.x * 2, 8 - bounds.z); c.clearRect(0, 0, 140, 140);
-  const dot = (x: number, z: number, col: string) => { c.fillStyle = col; c.fillRect(70 + x * k - 3, 135 + (z - 6) * k - 3, 6, 6); };
-  houses.forEach(h => dot(h.x, h.z, h.done ? '#555' : '#ffd04a'));
+  const dot = (x: number, z: number, col: string, size = 6) => { c.fillStyle = col; c.fillRect(70 + x * k - size / 2, 135 + (z - 6) * k - size / 2, size, size); };
   if (mode === 'multi' && mp) {
-    const local = mp.local, lx = local ? local.x : 0, lz = local ? local.z : 0;
-    for (const h of houses) if (Math.hypot(h.x - lx, h.z - lz) < 26) dot(h.x, h.z, h.done ? '#555' : '#ffd04a');
-    for (const p of mp.players) {
-      if (p === local) continue;
-      if (Math.hypot(p.x - lx, p.z - lz) > 18) continue; // fog of war on the radar
-      if (p.role === 'babi') { if (local && local.role === 'babi') dot(p.x, p.z, '#f2a6aa'); }
-      else dot(p.x, p.z, local && local.role === 'babi' ? '#ff453a' : '#7ec8ff');
+    const M = mp, MPW = BABI_WORLD.MP, local = M.local, lx = local ? local.x : 0, lz = local ? local.z : 0;
+    const isPigLocal = !!local && local.role === 'babi';
+    const isHunterLocal = M.role === 'hunter';
+    // hunters have a more restricted radar (less vision / more fog)
+    const houseRange = isHunterLocal ? 18 : 27;
+    const teamRange = isHunterLocal ? 11 : 18;
+    for (const h of houses) if (Math.hypot(h.x - lx, h.z - lz) < houseRange) dot(h.x, h.z, h.done ? '#555' : '#ffd04a');
+    if (!isPigLocal) {
+      if (Math.hypot(MPW.candle.x - lx, MPW.candle.z - lz) < 30) dot(MPW.candle.x, MPW.candle.z, '#ff9a3d', 8);
+      for (let i = 0; i < MPW.oilSpots.length; i++) {
+        const s = MPW.oilSpots[i], active = M.oilActive[i] === undefined ? true : !!M.oilActive[i];
+        if (active && Math.hypot(s.x - lx, s.z - lz) < houseRange + 5) dot(s.x, s.z, '#7cffb2', 5);
+      }
+      for (const tr of M.traps) if (Math.hypot(tr[0] - lx, tr[1] - lz) < 20) dot(tr[0], tr[1], '#ffffff', 4);
     }
-    if (local) dot(local.x, local.z, local.role === 'babi' ? '#f2a6aa' : '#ffffff');
-  } else {
-    guards.forEach(q => dot(q.g.position.x, q.g.position.z, '#ff453a')); dot(pig.position.x, pig.position.z, '#f2a6aa');
-  }
-  // fog-of-war overlay on radar: only the area around the player is revealed
-  if (mode === 'multi' && mp) {
-    const g = c.createRadialGradient(70, 75, 26, 70, 75, 72);
-    g.addColorStop(0, 'rgba(8,12,28,0)'); g.addColorStop(0.7, 'rgba(8,12,28,0.45)'); g.addColorStop(1, 'rgba(8,12,28,0.85)');
+    for (const p of M.players) {
+      if (p === local) continue;
+      const d = Math.hypot(p.x - lx, p.z - lz);
+      if (p.role === 'babi') {
+        if (isPigLocal) continue; // never reveal the pig to the good guys on radar
+      } else if (isPigLocal) {
+        if (M.frenzy || d < teamRange) dot(p.x, p.z, p.role === 'penjaga' ? '#ffd04a' : '#ff453a', 6);
+      } else if (d < teamRange) {
+        dot(p.x, p.z, p.role === 'penjaga' ? '#ffd04a' : '#7ec8ff', 6);
+      }
+    }
+    if (local) dot(local.x, local.z, isPigLocal ? '#f2a6aa' : '#ffffff', 6);
+    // mystic trace / salt trap ping (blurred red ghost)
+    if (M.ping) {
+      const px = 70 + M.ping.x * k, py = 135 + (M.ping.z - 6) * k, ph = (performance.now() % 700) / 700;
+      c.strokeStyle = `rgba(255,80,70,${0.8 - ph * 0.5})`; c.lineWidth = 2;
+      c.beginPath(); c.arc(px, py, 4 + ph * 8, 0, Math.PI * 2); c.stroke();
+      dot(M.ping.x, M.ping.z, 'rgba(255,90,80,0.75)', 5);
+    }
+    // fog-of-war overlay on radar (hunters see an even smaller revealed area)
+    const inner = isHunterLocal ? 17 : 26, outer = isHunterLocal ? 62 : 72;
+    const g = c.createRadialGradient(70, 75, inner, 70, 75, outer);
+    g.addColorStop(0, 'rgba(8,12,28,0)'); g.addColorStop(isHunterLocal ? 0.55 : 0.7, 'rgba(8,12,28,0.5)'); g.addColorStop(1, 'rgba(8,12,28,0.92)');
     c.fillStyle = g; c.fillRect(0, 0, 140, 140);
+  } else {
+    houses.forEach(h => dot(h.x, h.z, h.done ? '#555' : '#ffd04a'));
+    guards.forEach(q => dot(q.g.position.x, q.g.position.z, '#ff453a')); dot(pig.position.x, pig.position.z, '#f2a6aa');
   }
 }
 $('pause').onclick = () => { if (state === 'mp' || state === 'mpwait') leaveMP(); else pause(); };
@@ -308,6 +333,7 @@ function sees(q: Guard): boolean {
 type MPPlayer = {
   id: string; slot: number; name: string; role: string; color: number; spawn: { x: number; z: number };
   x: number; z: number; r: number; tx: number; tz: number; tr: number; act: boolean; run: boolean; moving: boolean;
+  carry: boolean; hidden: boolean; stun: number;
   avatar: any; legs: any[]; cone: any; label: any; isPig: boolean; walk: number;
 };
 type MPSession = {
@@ -316,6 +342,9 @@ type MPSession = {
   players: MPPlayer[]; local: MPPlayer | null; cdUntil: number; cdShown: number;
   sendAcc: number; time: number; alarm: number; got: number; prog: number; stolen: boolean[];
   seen: boolean; heard: boolean; sight: number[]; hear: number[]; over: boolean;
+  flame: number; oil: number; oilActive: number[]; gust: boolean; gustLeft: number; frenzy: boolean; trace: number;
+  traps: [number, number][]; ping: { x: number; z: number } | null;
+  dashUntil: number; dashReadyAt: number; dashSend: boolean; trapReadyAt: number; actPrev: boolean; trapFlashUntil: number;
 };
 let mode: 'single' | 'multi' = 'single';
 let mp: MPSession | null = null;
@@ -329,6 +358,95 @@ const fmtTime = (t: number) => `${String(Math.floor(t / 60)).padStart(2, '0')}:$
 
 const roleBadge = document.createElement('div'); roleBadge.id = 'rolebadge'; document.body.appendChild(roleBadge);
 const cdEl = document.createElement('div'); cdEl.id = 'cd'; cdEl.innerHTML = '<div id="cdnum"></div><div id="cdrole"></div>'; document.body.appendChild(cdEl);
+const candleHudEl = document.createElement('div'); candleHudEl.id = 'candlehud'; document.body.appendChild(candleHudEl);
+
+// ---- multiplayer visual props / effects (candle altar, oil cans, traps, ping ring, pig shadow cloak) ----
+const mpPropGroup = new THREE.Group(); scene.add(mpPropGroup);
+let mpCandleFlame: any = null, mpCandleLight: any = null;
+let mpOilMeshes: { g: any; glow: any }[] = [];
+let mpTrapMeshes: any[] = [];
+let mpTrapSig = '';
+let mpPingMesh: any = null;
+const pigCloak = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 12), new THREE.MeshBasicMaterial({ color: 0x05060c, transparent: true, opacity: 0.62, depthWrite: false }));
+pigCloak.position.set(0, 0.72, 0); pigCloak.scale.set(1.15, 1.05, 1.3); pigCloak.visible = false; pig.add(pigCloak);
+
+function disposeObj(o: any) {
+  if (!o) return;
+  if (o.geometry) { try { o.geometry.dispose(); } catch (_) {} }
+  if (o.material) { try { if (o.material.map) o.material.map.dispose(); o.material.dispose(); } catch (_) {} }
+}
+function clearMPProps() {
+  while (mpPropGroup.children.length) { const o = mpPropGroup.children.pop(); o.traverse((c: any) => disposeObj(c)); }
+  mpCandleFlame = mpCandleLight = mpPingMesh = null; mpOilMeshes = []; mpTrapMeshes = []; mpTrapSig = '';
+}
+function clearMPTrapMeshes() {
+  for (const m of mpTrapMeshes) { if (m.parent) m.parent.remove(m); m.traverse((c: any) => disposeObj(c)); }
+  mpTrapMeshes = [];
+}
+function buildMPProps() {
+  clearMPProps();
+  const MPW = BABI_WORLD.MP, C = MPW.candle;
+  const cg = new THREE.Group(); cg.position.set(C.x, 0, C.z); mpPropGroup.add(cg);
+  const wood2 = new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 0.9 });
+  const stone = new THREE.MeshStandardMaterial({ color: 0x6b6470, roughness: 0.8 });
+  const wax = new THREE.MeshStandardMaterial({ color: 0xf0e6cf, roughness: 0.6, emissive: 0x2a1c08 });
+  cyl(0.55, 0.65, 0.2, stone, 0, 0.1, 0, cg);
+  box(0.55, 0.6, 0.55, wood2, 0, 0.75, 0, cg);
+  box(0.85, 0.1, 0.85, wood2, 0, 1.1, 0, cg);
+  cyl(0.1, 0.12, 0.55, wax, 0, 1.45, 0, cg);
+  cyl(0.13, 0.13, 0.06, wax, 0, 1.18, 0, cg);
+  mpCandleFlame = mesh(new THREE.ConeGeometry(0.13, 0.38, 10), new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: 0.95 }), 0, 1.95, 0, cg);
+  ball(0.24, new THREE.MeshBasicMaterial({ color: 0xffb43c, transparent: true, opacity: 0.28, depthWrite: false }), 0, 1.9, 0, cg);
+  mpCandleLight = new THREE.PointLight(0xffb45a, 2.2, 14); mpCandleLight.position.set(0, 2.1, 0); cg.add(mpCandleLight);
+  const ring = mesh(new THREE.RingGeometry(MPW.candleRadius - 0.12, MPW.candleRadius, 48), new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide }), 0, 0.035, 0, cg);
+  ring.rotation.x = -Math.PI / 2;
+  // oil cans
+  mpOilMeshes = MPW.oilSpots.map((sp: any) => {
+    const g = new THREE.Group(); g.position.set(sp.x, 0, sp.z); mpPropGroup.add(g);
+    box(0.34, 0.46, 0.24, new THREE.MeshStandardMaterial({ color: 0x9a5a2a, roughness: 0.7 }), 0, 0.26, 0, g);
+    box(0.12, 0.08, 0.12, new THREE.MeshStandardMaterial({ color: 0x2a2a30 }), 0.1, 0.53, 0, g);
+    box(0.3, 0.08, 0.26, new THREE.MeshBasicMaterial({ color: 0xffd27a }), 0, 0.3, 0.02, g);
+    const glow = ball(0.24, new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.28, depthWrite: false }), 0, 0.95, 0, g);
+    return { g, glow };
+  });
+  // ping ring (mystic trace / salt trap)
+  mpPingMesh = mesh(new THREE.RingGeometry(1.7, 2.25, 40), new THREE.MeshBasicMaterial({ color: 0xff5a4a, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide }), 0, 0.06, 0);
+  mpPingMesh.rotation.x = -Math.PI / 2; mpPingMesh.visible = false; mpPropGroup.add(mpPingMesh);
+}
+function syncMPProps(M: MPSession) {
+  const MPW = BABI_WORLD.MP;
+  if (mpCandleFlame) mpCandleFlame.visible = M.flame > 0;
+  if (mpCandleLight) mpCandleLight.visible = M.flame > 0;
+  for (let i = 0; i < mpOilMeshes.length; i++) mpOilMeshes[i].g.visible = M.oilActive[i] === undefined ? true : !!M.oilActive[i];
+  const sig = M.traps.map((t) => `${Math.round(t[0] * 10)},${Math.round(t[1] * 10)}`).join('|');
+  if (sig !== mpTrapSig) {
+    mpTrapSig = sig; clearMPTrapMeshes();
+    for (const tr of M.traps) {
+      const g = new THREE.Group(); g.position.set(tr[0], 0, tr[1]); mpPropGroup.add(g);
+      const disc = mesh(new THREE.CircleGeometry(MPW.trapRadius, 24), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }), 0, 0.045, 0, g);
+      disc.rotation.x = -Math.PI / 2;
+      for (let k = 0; k < 5; k++) { const a = k / 5 * Math.PI * 2; conePile(g, Math.cos(a) * 0.35, 0.06, Math.sin(a) * 0.35); }
+      mpTrapMeshes.push(g);
+    }
+  }
+  if (mpPingMesh) {
+    if (M.ping) { mpPingMesh.visible = true; mpPingMesh.position.set(M.ping.x, 0.06, M.ping.z); } else mpPingMesh.visible = false;
+  }
+  updateCandleHud(M);
+}
+function conePile(g: any, x: number, y: number, z: number) {
+  const m = mesh(new THREE.ConeGeometry(0.12, 0.16, 6), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 }), x, y + 0.08, z, g);
+  return m;
+}
+function updateCandleHud(M: MPSession) {
+  let txt = `🕯️ LILIN ${Math.round(M.flame)}% · 🛢️ MINYAK ${M.oil}`;
+  if (M.gust) txt += ` · 💨 ANGIN ${Math.max(0, Math.ceil(M.gustLeft))}s`;
+  if (M.frenzy) txt += ' · 🔥 FRENZY!';
+  candleHudEl.textContent = txt;
+  candleHudEl.classList.toggle('danger', M.flame <= 25 && !M.frenzy);
+  candleHudEl.classList.toggle('gust', M.gust && !M.frenzy);
+  candleHudEl.classList.toggle('frenzy', M.frenzy);
+}
 
 // in-game chat overlay (shown while body.mp is active)
 const chatEl = document.createElement('div'); chatEl.id = 'chat';
@@ -342,10 +460,11 @@ chatForm.onsubmit = (e) => {
   if (mpWs && mpWs.readyState === 1) mpWs.send(JSON.stringify({ t: 'chat', text }));
   chatInput.value = ''; chatInput.blur();
 };
+(document.getElementById('dash') as HTMLElement).onpointerdown = (e) => { e.preventDefault(); tryDash(); };
 function renderChat() {
   chatLogEl.textContent = '';
   for (const c of mpChatLog.slice(-40)) {
-    const row = document.createElement('div'); row.className = 'chatmsg' + (c.role === 'babi' ? ' babi' : '');
+    const row = document.createElement('div'); row.className = 'chatmsg' + (c.role === 'babi' ? ' babi' : c.role === 'penjaga' ? ' penjaga' : '');
     const b = document.createElement('b'); b.textContent = c.name + ': ';
     const s = document.createElement('span'); s.textContent = c.text;
     row.appendChild(b); row.appendChild(s); chatLogEl.appendChild(row);
@@ -382,6 +501,19 @@ function makeHunter(color: number) {
   cone.rotation.x = -Math.PI / 2; cone.position.y = 0.04; g.add(cone);
   return { g, legs: plLegs, cone };
 }
+function makeKeeper(color: number) {
+  const g = new THREE.Group(); world.add(g);
+  model('man', g, 0, 0, 0, color);
+  const plLegs: any[] = [-1, 1].map(s => { const l = new THREE.Group(); l.position.set(s * 0.12, 0.96, 0); g.add(l); model('mleg', l); return l; });
+  cyl(0.04, 0.04, 0.26, dark, 0.43, 0.86, -0.12, g);
+  ball(0.075, mat(0xffd27a, { emissive: 0xffb24a, emissiveIntensity: 2 }), 0.43, 1.02, -0.12, g);
+  const glow = new THREE.PointLight(0xffb45a, 1.7, 6.5); glow.position.set(0.4, 1.1, -0.2); g.add(glow);
+  const cone = new THREE.Mesh(new THREE.CircleGeometry(BABI_WORLD.MP.keeperSight, 32), new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0.11, depthWrite: false, side: THREE.DoubleSide }));
+  cone.rotation.x = -Math.PI / 2; cone.position.y = 0.035; g.add(cone);
+  return { g, legs: plLegs, cone };
+}
+function roleTitle(role: string) { return role === 'babi' ? '🐷 BABI' : role === 'penjaga' ? '🕯️ PENJAGA LILIN' : '🔦 HUNTER'; }
+function roleNameId(role: string) { return role === 'babi' ? 'Babi' : role === 'penjaga' ? 'Penjaga Lilin' : 'Hunter'; }
 // Server URL priority: ?ws= query > MP_PROD_WS_URL (src/game.ts) > localStorage > local default.
 function defaultWsUrl(): string {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -402,9 +534,15 @@ function mpNameValue(): string {
 }
 function mpSetStatus(text: string) { const s = document.getElementById('mpstatus'); if (s) s.textContent = text; }
 function mpClearUI() {
-  document.body.classList.remove('mp', 'mp-babi', 'mp-hunter');
+  document.body.classList.remove('mp', 'mp-babi', 'mp-penjaga', 'mp-hunter');
   const rb = document.getElementById('rolebadge'), cd = document.getElementById('cd');
   if (rb) rb.style.display = 'none'; if (cd) cd.style.display = 'none';
+  const al = document.getElementById('actlabel'); if (al) al.textContent = 'Ngepet';
+  const ab = document.getElementById('act'); if (ab) ab.classList.remove('cool');
+  const db = document.getElementById('dash'); if (db) db.classList.remove('cool');
+  candleHudEl.textContent = ''; candleHudEl.className = '';
+  pigCloak.visible = false;
+  clearMPProps();
   clearMPLabels();
 }
 function mpReset() {
@@ -417,7 +555,7 @@ function mpReset() {
 
 function mpMenu(status = '') {
   state = 'menu'; mode = 'single'; mpClearUI();
-  openScreen('sub', 'Multiplayer', '4 pemain: 1 Babi vs 3 Hunter. Babi mencuri 5 rumah dengan menahan Ngepet, Hunter menyorot Babi dengan senter sampai alarm penuh.');
+  openScreen('sub', 'Multiplayer', '4 pemain: 1 Babi, 1 Penjaga Lilin, 2 Hunter. Babi mencuri 5 rumah, bisa menyamar jadi bayangan & dash. Penjaga Lilin menjaga nyala lilin, menolak angin & mengisi minyak. Hunter menyorot Babi dengan senter, memasang jebakan garam & mengambil minyak.');
   const form = el('div', 'mpform');
   const r1 = el('label', 'mprow', 'Nama', form);
   const nameIn = document.createElement('input'); nameIn.id = 'mpname'; nameIn.className = 'inp'; nameIn.maxLength = 16; nameIn.value = mpNameValue(); r1.appendChild(nameIn);
@@ -452,7 +590,7 @@ function mpConnect(url: string, name: string, action: 'queue' | 'create' | 'join
   ws.onopen = () => {
     opened = true; clearTimeout(timer); if (ws !== mpWs) return;
     ws.send(JSON.stringify(action === 'join' ? { t: 'join', name, code } : action === 'create' ? { t: 'create', name } : { t: 'queue', name }));
-    showMPWaiting(action === 'queue' ? 'Mencari lawan…' : action === 'create' ? 'Membuat room…' : 'Bergabung ke room ' + code + '…', action === 'queue' ? 'Matchmaking otomatis: 4 pemain = 1 Babi + 3 Hunter.' : 'Menyambung ke server…');
+    showMPWaiting(action === 'queue' ? 'Mencari lawan…' : action === 'create' ? 'Membuat room…' : 'Bergabung ke room ' + code + '…', action === 'queue' ? 'Matchmaking otomatis: 4 pemain = 1 Babi + 1 Penjaga Lilin + 2 Hunter.' : 'Menyambung ke server…');
   };
   ws.onmessage = (ev: MessageEvent) => { if (ws !== mpWs) return; let m: any; try { m = JSON.parse(String(ev.data)); } catch (_) { return; } handleMP(m); };
   ws.onclose = () => {
@@ -477,7 +615,7 @@ function showMPWaiting(title: string, text: string) {
 }
 function showMPQueue(count: number, needed: number) {
   openScreen('sub', 'Mencari lawan…', `Pemain di antrean: ${count}/${needed}.`);
-  const st = el('p', 'mpstatus', 'Matchmaking otomatis: 4 pemain = 1 Babi + 3 Hunter.'); st.id = 'mpstatus';
+  const st = el('p', 'mpstatus', 'Matchmaking otomatis: 4 pemain = 1 Babi + 1 Penjaga Lilin + 2 Hunter.'); st.id = 'mpstatus';
   button('Batal', () => { mpCloseSocket(); mpReset(); mpMenu(); });
 }
 function showMPRoom(m: any) {
@@ -494,8 +632,15 @@ function handleMP(m: any) {
     case 'start': startMultiplayer(m); break;
     case 'snap': if (mp && (state === 'mp' || state === 'mpwait')) applyMPSnapshot(m); break;
     case 'over': if (mp) handleMPOver(m); break;
+    case 'trap': {
+      const M = mp; if (!M) break;
+      M.trapFlashUntil = performance.now() + 2800;
+      if (typeof m.x === 'number' && typeof m.z === 'number') M.ping = { x: m.x, z: m.z };
+      play(sounds.alert);
+      break;
+    }
     case 'chat':
-      mpChatLog.push({ id: String(m.id || ''), name: String(m.name || 'Pemain').slice(0, 16), role: m.role === 'babi' ? 'babi' : '', text: String(m.text || '').slice(0, 160) });
+      mpChatLog.push({ id: String(m.id || ''), name: String(m.name || 'Pemain').slice(0, 16), role: m.role === 'babi' ? 'babi' : m.role === 'penjaga' ? 'penjaga' : '', text: String(m.text || '').slice(0, 160) });
       if (mpChatLog.length > 80) mpChatLog.shift();
       renderChat();
       break;
@@ -507,41 +652,57 @@ function handleMP(m: any) {
 function startMultiplayer(msg: any) {
   clearInterval(mpBreakTimer); mpBreakTimer = 0;
   mode = 'multi'; clearMPLabels();
-  scene.fog.near = 9; scene.fog.far = 32; // fog of war: shorter view distance in multiplayer
+  const MPW = BABI_WORLD.MP;
+  // Hunters have shorter vision (more fog of war): the pig & keeper can see further.
+  scene.fog.near = msg.you.role === 'hunter' ? 4.5 : 9;
+  scene.fog.far = msg.you.role === 'hunter' ? 19 : 32;
   level = msg.level;
   build(msg.level, false);
   for (const h of houses) { h.done = false; h.mark.visible = true; }
   time = got = alarm = prog = peak = 0; spotted = false;
   camYaw = 0; camPitch = 0.25; camDist = 4.6; curDist = 4.6; drags.clear();
   pig.position.set(0, 0, 0); pig.rotation.y = 0; body.position.y = 0; body.rotation.z = 0;
+  pigCloak.visible = false;
   const M: MPSession = {
     ws: mpWs!, myId: msg.you.id, role: msg.you.role, slot: msg.you.slot, code: msg.code, level: msg.level,
     quota: msg.quota, duration: msg.duration, round: msg.round || 1,
     score: { babi: (msg.score && msg.score.babi) || 0, hunter: (msg.score && msg.score.hunter) || 0 },
     players: [], local: null, cdUntil: performance.now() + (msg.countdown || 3000), cdShown: -1,
-    sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false
+    sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false,
+    flame: 100, oil: 1, oilActive: MPW.oilSpots.map(() => 1), gust: false, gustLeft: 0, frenzy: false, trace: 0,
+    traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0
   };
   mp = M;
   for (const p of msg.players as any[]) {
     const isPig = p.role === 'babi';
     let avatar: any, plLegs: any[], cone: any = null;
     if (isPig) { avatar = pig; plLegs = legs; avatar.position.set(p.spawn.x, 0, p.spawn.z); avatar.rotation.y = 0; }
-    else { const h = makeHunter(p.color); avatar = h.g; plLegs = h.legs; cone = h.cone; avatar.position.set(p.spawn.x, 0, p.spawn.z); avatar.rotation.y = 0; }
-    // Fog of war: no nametag for the pig (hunters must actually spot it); remote hunter names only visible when close.
+    else {
+      const h = p.role === 'penjaga' ? makeKeeper(p.color) : makeHunter(p.color);
+      avatar = h.g; plLegs = h.legs; cone = h.cone; avatar.position.set(p.spawn.x, 0, p.spawn.z); avatar.rotation.y = 0;
+    }
+    // Fog of war: no nametag for the pig; teammate names only show up close and are occluded by walls.
     let label: any = null;
-    if (!isPig && p.id !== msg.you.id) { label = makeLabel(p.name, '#ffe08a'); label.position.y = 2.4; avatar.add(label); label.visible = false; }
-    M.players.push({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: p.spawn, x: p.spawn.x, z: p.spawn.z, r: 0, tx: p.spawn.x, tz: p.spawn.z, tr: 0, act: false, run: false, moving: false, avatar, legs: plLegs, cone, label, isPig, walk: 0 });
+    if (!isPig && p.id !== msg.you.id) { label = makeLabel(p.name, p.role === 'penjaga' ? '#ffe6a8' : '#ffe08a'); label.position.y = 2.4; avatar.add(label); label.visible = false; }
+    M.players.push({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: p.spawn, x: p.spawn.x, z: p.spawn.z, r: 0, tx: p.spawn.x, tz: p.spawn.z, tr: 0, act: false, run: false, moving: false, carry: false, hidden: false, stun: 0, avatar, legs: plLegs, cone, label, isPig, walk: 0 });
   }
   M.local = M.players.find(p => p.id === M.myId) || null;
   mpFocus = M.local ? M.local.avatar : pig;
-  document.body.classList.add('mp', M.role === 'babi' ? 'mp-babi' : 'mp-hunter');
+  document.body.classList.add('mp', M.role === 'babi' ? 'mp-babi' : M.role === 'penjaga' ? 'mp-penjaga' : 'mp-hunter');
   $('menu').hidden = true; document.body.classList.remove('inmenu');
-  roleBadge.textContent = (M.role === 'babi' ? '🐷 BABI' : '🔦 HUNTER') + ' · Room ' + M.code;
+  roleBadge.textContent = roleTitle(M.role) + ' · Room ' + M.code;
   roleBadge.style.display = 'block';
   cdEl.style.display = 'flex';
-  $('cdrole').textContent = (M.role === 'babi' ? 'Kamu BABI — curi 5 rumah, jangan terlihat!' : 'Kamu HUNTER — sorot Babi dengan senter!') + ` · Ronde ${M.round}`;
+  const cdText = M.role === 'babi' ? 'Kamu BABI — curi 5 rumah, sembunyi, tekan F untuk dash!'
+    : M.role === 'penjaga' ? 'Kamu PENJAGA LILIN — jaga nyala lilin di altar tengah kampung!'
+    : 'Kamu HUNTER — sorot Babi dengan senter & pasang jebakan garam!';
+  $('cdrole').textContent = cdText + ` · Ronde ${M.round}`;
+  $('actlabel').textContent = M.role === 'babi' ? 'Ngepet' : M.role === 'penjaga' ? 'Rawat' : 'Garam';
   $('series').textContent = `Ronde ${M.round} · 🐷 ${M.score.babi} - ${M.score.hunter} 🔦`;
   $('hint').textContent = ''; $('alarm').style.width = '0%'; $('count').textContent = `Ngepet : 0 / ${M.quota}`; $('time').textContent = '00:00';
+  buildMPProps();
+  updateCandleHud(M);
+  $('dash').classList.remove('cool'); $('act').classList.remove('cool');
   run = act = false; joy.x = joy.y = 0; knob.style.transform = '';
   for (const k in keys) keys[k] = false;
   state = 'mpwait';
@@ -549,11 +710,18 @@ function startMultiplayer(msg: any) {
 }
 function applyMPSnapshot(m: any) {
   const M = mp; if (!M || M.over) return;
-  const prevSeen = M.seen, prevGot = M.got, prevSelf = !!M.sight[M.slot];
+  const prevSeen = M.seen, prevGot = M.got, prevSelf = !!M.sight[M.slot], prevGust = M.gust, prevFrenzy = M.frenzy;
   M.time = m.tm || 0; M.alarm = m.al || 0; M.got = m.got || 0; M.prog = m.pr || 0;
   M.sight = Array.isArray(m.si) ? m.si : [0, 0, 0, 0]; M.hear = Array.isArray(m.he) ? m.he : [0, 0, 0, 0];
   M.seen = M.sight.some((v: number) => !!v); M.heard = M.hear.some((v: number) => !!v);
   const selfSeen = !!M.sight[M.slot];
+  if (typeof m.fl === 'number') M.flame = m.fl;
+  if (typeof m.ol === 'number') M.oil = m.ol;
+  if (Array.isArray(m.of)) M.oilActive = m.of;
+  M.gust = !!m.gu; M.gustLeft = Number(m.gx) || 0;
+  M.frenzy = !!m.fz; M.trace = Number(m.tc) || 0;
+  M.traps = Array.isArray(m.tr) ? m.tr : [];
+  M.ping = Array.isArray(m.pg) ? { x: m.pg[0], z: m.pg[1] } : null;
   if (Array.isArray(m.st)) {
     M.stolen = m.st;
     for (let i = 0; i < houses.length && i < m.st.length; i++) { houses[i].done = !!m.st[i]; houses[i].mark.visible = !m.st[i]; }
@@ -562,13 +730,17 @@ function applyMPSnapshot(m: any) {
     for (const p of M.players) {
       const s = m.p[p.slot]; if (!s) continue;
       p.tx = s[0]; p.tz = s[1]; p.tr = s[2]; p.act = !!s[3]; p.run = !!s[4]; p.moving = !!s[5];
+      p.carry = !!s[6]; p.hidden = !!s[7]; p.stun = Number(s[8]) || 0;
       if (p === M.local && Math.hypot(p.x - p.tx, p.z - p.tz) > 2.5) {
         p.x = p.tx; p.z = p.tz; p.r = p.tr;
-        if (M.role === 'babi') { pig.position.x = p.x; pig.position.z = p.z; pig.rotation.y = p.r; }
+        if (p.role === 'babi') { pig.position.x = p.x; pig.position.z = p.z; pig.rotation.y = p.r; }
         else { p.avatar.position.x = p.x; p.avatar.position.z = p.z; }
       }
     }
   }
+  syncMPProps(M);
+  if (M.gust && !prevGust) play(sounds.alert);
+  if (M.frenzy && !prevFrenzy) play(sounds.oink);
   if (M.role === 'babi' ? (M.seen && !prevSeen) : (selfSeen && !prevSelf)) play(sounds.alert);
   if (M.got > prevGot) play(sounds.coin);
 }
@@ -585,42 +757,60 @@ function handleMPOver(m: any) {
   openScreen('end', title, [
     m.reason || '',
     `Rumah dicuri: ${m.got}/${m.quota} · Waktu ${fmtTime(m.time || 0)}`,
-    `${won ? 'Tim kamu menang! 🎉' : 'Tim kamu kalah.'} (Kamu ${myBabi ? 'Babi' : 'Hunter'})`,
+    `${won ? 'Tim kamu menang! 🎉' : 'Tim kamu kalah.'} (Kamu ${roleNameId(M.role)})`,
     `Skor seri — 🐷 Babi ${M.score.babi} : ${M.score.hunter} Hunter 🔦 (Ronde ${M.round})`
   ].join('\n'));
   clearInterval(mpBreakTimer); mpBreakTimer = 0;
   if (final) {
     button('Kembali ke Menu', () => { mpCloseSocket(); mpReset(); home(); }, 'on');
   } else {
-    const info = el('p', 'mpstatus', `Ronde ${M.round + 1} dimulai otomatis — babi diacak ulang.`); info.id = 'nextround';
+    const info = el('p', 'mpstatus', `Ronde ${M.round + 1} dimulai otomatis — peran diacak ulang.`); info.id = 'nextround';
     const until = performance.now() + (m.breakMs || 6000);
     mpBreakTimer = window.setInterval(() => {
       if (state !== 'end' || mp !== M || !M.over) { clearInterval(mpBreakTimer); mpBreakTimer = 0; return; }
       const left = Math.max(0, Math.ceil((until - performance.now()) / 1000));
-      info.textContent = left > 0 ? `Ronde ${M.round + 1} mulai dalam ${left}… (babi diacak ulang)` : 'Memulai ronde berikutnya…';
+      info.textContent = left > 0 ? `Ronde ${M.round + 1} mulai dalam ${left}… (peran diacak ulang)` : 'Memulai ronde berikutnya…';
     }, 150);
     button('Keluar ke Menu', () => { mpCloseSocket(); mpReset(); home(); });
   }
 }
+function tryDash() {
+  const M = mp; if (!M || state !== 'mp' || M.role !== 'babi' || !M.local) return;
+  const now = performance.now();
+  if (now < M.dashReadyAt || M.local.stun > 0 || act || keys.Space) return;
+  M.dashUntil = now + 260;
+  M.dashReadyAt = now + (M.frenzy ? 2500 : 4000);
+  M.dashSend = true;
+}
 function updateMP(dt: number) {
   const M = mp; if (!M || !M.local || state !== 'mp') return;
-  const me = M.local, isPig = me.role === 'babi';
+  const MPW = BABI_WORLD.MP;
+  const me = M.local, isPig = me.role === 'babi', isKeeper = me.role === 'penjaga';
+  const nowP = performance.now();
   const side = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + joy.x;
   const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joy.y;
   camYaw += ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 2 * dt;
   const running = run || keys.ShiftLeft || keys.ShiftRight;
-  const stealing = isPig && (act || keys.Space);
+  const using = act || keys.Space;
+  const dashing = isPig && nowP < M.dashUntil;
+  const stunned = isPig && me.stun > 0;
+  const stealing = isPig && using && !dashing;
+  const base = isPig ? (M.frenzy ? 5.4 * 1.25 : 5.4) : isKeeper ? 3.6 : 3.8;
+  const walk = isPig ? 2.4 : isKeeper ? 2.5 : 2.6;
+  const speed = isPig && (stealing || stunned) ? 0 : dashing ? base * 1.55 : running ? base : walk;
   const len = Math.hypot(side, fwd), amount = Math.min(1, len);
-  const speed = isPig ? (stealing ? 0 : running ? 5.4 : 2.4) : (running ? 3.8 : 2.6);
   let mx = 0, mz = 0;
   if (len > 0.1) {
     mx = (-Math.sin(camYaw) * fwd + Math.cos(camYaw) * side) / len;
     mz = (-Math.cos(camYaw) * fwd - Math.sin(camYaw) * side) / len;
+  } else if (dashing && isPig) {
+    // dash in facing direction when no stick input
+    mx = -Math.sin(pig.rotation.y); mz = -Math.cos(pig.rotation.y);
   }
-  const nx = me.x + mx * amount * speed * dt, nz = me.z + mz * amount * speed * dt;
+  const moving = (len > 0.1 || (dashing && isPig)) && speed > 0;
+  const nx = me.x + mx * (len > 0.1 ? amount : 1) * speed * dt, nz = me.z + mz * (len > 0.1 ? amount : 1) * speed * dt;
   if (!hit(nx, me.z, 0.45) && Math.abs(nx) < bounds.x) me.x = nx;
   if (!hit(me.x, nz, 0.45) && nz < 6 && nz > bounds.z) me.z = nz;
-  const moving = len > 0.1 && speed > 0;
   if (moving) me.walk += dt * speed * 4;
   if (isPig) {
     if (moving) {
@@ -631,12 +821,17 @@ function updateMP(dt: number) {
     legs.forEach((l, i) => (l.rotation.x = moving ? Math.sin(me.walk + (i % 2) * Math.PI) * 0.6 : 0));
     body.position.y = stealing ? -0.18 : moving ? Math.abs(Math.sin(me.walk)) * 0.04 : 0;
     body.rotation.z = stealing ? Math.sin(performance.now() / 1000 * 14) * 0.07 : 0;
+    body.rotation.x = dashing ? -0.18 : 0;
   } else {
     me.r = camYaw;
     me.avatar.position.set(me.x, 0, me.z);
     me.avatar.rotation.y = camYaw;
     me.legs.forEach((l: any, i: number) => (l.rotation.x = moving ? Math.sin(me.walk + (i % 2) * Math.PI) * 0.6 : 0));
   }
+  // local action press edges (hunter: salt trap local cooldown display)
+  if (me.role === 'hunter' && using && !M.actPrev && nowP >= M.trapReadyAt) M.trapReadyAt = nowP + 7000;
+  M.actPrev = using;
+
   for (const p of M.players) {
     if (p === me) continue;
     const a = p.avatar, k = 1 - Math.exp(-14 * dt);
@@ -647,30 +842,59 @@ function updateMP(dt: number) {
     if (dist > 0.02) p.walk += dt * 10;
     const movingRemote = dist > 0.02;
     p.legs.forEach((l: any, i: number) => (l.rotation.x = movingRemote ? Math.sin(p.walk + (i % 2) * Math.PI) * 0.6 : 0));
-    if (p.cone) p.cone.material.color.set(M.sight[p.slot] ? 0xff3b30 : 0xffe08a);
-    if (p.label) p.label.visible = Math.hypot(p.x - me.x, p.z - me.z) < 14;
+    if (p.cone) p.cone.material.color.set(M.sight[p.slot] ? 0xff3b30 : p.role === 'penjaga' ? 0xffc46b : 0xffe08a);
+    if (p.label) p.label.visible = Math.hypot(p.x - me.x, p.z - me.z) < 10;
   }
-  if (!isPig && me.cone) me.cone.material.color.set(M.sight[me.slot] ? 0xff3b30 : 0xffe08a);
+  if (!isPig && me.cone) me.cone.material.color.set(M.sight[me.slot] ? 0xff3b30 : isKeeper ? 0xffc46b : 0xffe08a);
+  pigCloak.visible = M.players.some(p => p.isPig && p.hidden);
 
   M.sendAcc += dt;
   if (M.sendAcc >= 0.05) {
-    M.sendAcc %= 0.05; me.act = stealing;
-    if (M.ws.readyState === 1) M.ws.send(JSON.stringify({ t: 'input', x: +me.x.toFixed(3), z: +me.z.toFixed(3), r: +me.r.toFixed(3), a: stealing ? 1 : 0, run: running ? 1 : 0 }));
+    M.sendAcc %= 0.05; me.act = using;
+    if (M.ws.readyState === 1) M.ws.send(JSON.stringify({
+      t: 'input', x: +me.x.toFixed(3), z: +me.z.toFixed(3), r: +me.r.toFixed(3),
+      a: using ? 1 : 0, run: running ? 1 : 0, d: M.dashSend ? 1 : 0
+    }));
+    M.dashSend = false;
   }
+  $('dash').classList.toggle('cool', isPig && (nowP < M.dashReadyAt || stunned));
+  $('act').classList.toggle('cool', me.role === 'hunter' && nowP < M.trapReadyAt);
   $('alarm').style.width = Math.round(M.alarm * 100) + '%';
   $('count').textContent = `Ngepet : ${M.got} / ${M.quota}`;
   $('time').textContent = fmtTime(M.time);
   const near = isPig ? houses.find(h => !h.done && Math.hypot(h.x - me.x, h.z - me.z) < 1.3) : null;
+  const nearCandle = Math.hypot(me.x - MPW.candle.x, me.z - MPW.candle.z) < MPW.candleRadius;
   const selfSeen = !!M.sight[me.slot], selfHeard = !!M.hear[me.slot];
   let hint = '';
   if (isPig) {
-    if (M.seen) hint = 'Kamu terlihat! Sembunyi!';
+    if (stunned) hint = 'Kena jebakan garam! Terjebak!';
+    else if (M.frenzy) hint = 'LILIN PADAM — FRENZY! Cepat curi!';
+    else if (M.seen) hint = 'Kamu terlihat! Sembunyi!';
     else if (M.heard) hint = 'Lari itu berisik!';
     else if (near && (stealing || M.prog > 0)) hint = `Ngepet… ${Math.floor(M.prog * 100)}%`;
-    else if (near) hint = 'Tahan tombol Ngepet';
-  } else if (selfSeen) hint = 'Melihat babi! Terus sorot!';
-  else if (selfHeard) hint = 'Dengar langkah babi di dekatmu!';
-  else if (M.got > 0) hint = `Babi sudah mencuri ${M.got}/${M.quota} rumah!`;
+    else if (near) hint = 'Tahan Ngepet';
+    else if (me.hidden) hint = 'Menyamar jadi bayangan…';
+    else if (M.trace >= 0.45) hint = 'Jejak mistismu makin kuat!';
+    else if (M.flame <= 0) hint = 'Lilin padam…';
+  } else if (isKeeper) {
+    if (M.flame <= 0) {
+      if (M.oil > 0) hint = nearCandle ? 'Tekan Rawat untuk menyalakan lilin!' : 'Lilin padam! Kembali ke altar!';
+      else hint = 'Lilin padam! Tunggu hunter antar minyak!';
+    } else if (M.gust) {
+      hint = nearCandle && using ? 'Menahan angin — lilin aman…' : 'Angin kencang! Tahan Rawat di dekat lilin!';
+    } else if (selfSeen) hint = 'Babi ada di dekatmu!';
+    else if (M.oil <= 0) hint = 'Minyak habis — hunter harus cari minyak!';
+    else if (nearCandle && M.oil > 0 && M.flame < 90) hint = 'Tekan Rawat untuk isi minyak';
+    else if (me.carry) hint = 'Antar minyak ke lilin!';
+    else if (!nearCandle) hint = 'Jaga lilin di tengah kampung!';
+  } else {
+    if (selfSeen) hint = 'Melihat babi! Terus sorot!';
+    else if (M.trapFlashUntil > nowP) hint = 'Jebakan garam kena! Babi di dekat titik merah!';
+    else if (me.carry) hint = 'Bawa minyak — antar ke lilin di tengah kampung!';
+    else if (selfHeard) hint = 'Dengar langkah babi di dekatmu!';
+    else if (M.got > 0) hint = `Babi sudah mencuri ${M.got}/${M.quota} rumah!`;
+    else if (nowP >= M.trapReadyAt) hint = 'Tekan Garam untuk pasang jebakan';
+  }
   $('hint').textContent = hint;
 }
 
@@ -759,8 +983,25 @@ function frame(now: number) {
   houses.forEach(h => h.mark.scale.setScalar(1 + Math.sin(now / 250) * 0.08));
   tail.rotation.z = Math.sin(now / 200) * 0.3;
   if (mode === 'multi' && mp) {
-    $('count').textContent = `Ngepet : ${mp.got} / ${mp.quota}`;
-    $('time').textContent = fmtTime(mp.time);
+    const M = mp;
+    if (mpCandleFlame) {
+      const vis = M.flame > 0; mpCandleFlame.visible = vis; if (mpCandleLight) mpCandleLight.visible = vis;
+      if (vis) {
+        const flick = 0.85 + Math.sin(now / 70) * 0.12 + (M.gust ? Math.sin(now / 21) * 0.25 : 0);
+        mpCandleFlame.scale.set(0.85 + (M.gust ? 0.32 : 0), Math.max(0.5, (0.55 + 0.45 * (M.flame / 100)) * flick), 0.85);
+        if (mpCandleLight) mpCandleLight.intensity = (1.0 + (M.flame / 100) * 2.2) * (M.gust ? 0.7 : 1);
+      }
+    }
+    if (mpPingMesh && mpPingMesh.visible) {
+      const pulse = 1 + Math.sin(now / 140) * 0.12; mpPingMesh.scale.setScalar(pulse);
+      if (mpPingMesh.material) mpPingMesh.material.opacity = 0.3 + 0.22 * (0.5 + 0.5 * Math.sin(now / 170));
+    }
+    for (let i = 0; i < mpOilMeshes.length; i++) {
+      const o = mpOilMeshes[i];
+      if (o.g.visible && o.glow) { o.glow.scale.setScalar(1 + Math.sin(now / 300 + i) * 0.18); o.g.scale.y = 1; }
+    }
+    $('count').textContent = `Ngepet : ${M.got} / ${M.quota}`;
+    $('time').textContent = fmtTime(M.time);
   } else {
     $('count').textContent = `Ngepet : ${got} / ${LEVELS[level].quota}`;
     $('time').textContent = fmtTime(time);

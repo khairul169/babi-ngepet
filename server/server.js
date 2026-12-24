@@ -2,8 +2,8 @@
 /*
  * Babi Ngepet multiplayer server.
  *  - HTTP: serves the static game from the repo root (http://localhost:8787)
- *  - WebSocket at /ws: matchmaking (4 players -> 1 babi + 3 hunters), private rooms,
- *    and the authoritative round simulation (steal progress, alarm, win/lose).
+ *  - WebSocket at /ws: matchmaking (4 players -> 1 Babi, 1 Penjaga Lilin, 2 Hunters),
+ *    private rooms, chat, candle/oil/trap/dash/cloak mechanics, rounds & series score.
  * Run: node server/server.js   (env PORT overrides the port, default 8787)
  */
 const http = require('http');
@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const WORLD = require('../js/layout');
+const MP = WORLD.MP;
 
 const PORT = Number(process.env.PORT) || 8787;
 const ROOT = path.resolve(__dirname, '..');
@@ -22,19 +23,60 @@ const ROUND_SECONDS = 240;
 const MP_QUOTA = 5;
 const CHAT_MAX = 160;
 const TICK_MS = 50;
-const SPEED = { babi: 5.4, hunter: 3.8 }; // pig is faster (run); hunter only needs to sweep with flashlight
-const ALARM_SEEN = 0.42;   // ~2.4s of continuous sight to get caught (was 0.55)
-const ALARM_HEARD = 0.22;  // running noise raises alarm slowly
-const ALARM_DECAY = 0.32;  // alarm drops faster while hidden
-const SIGHT_RANGE = 6.5;   // flashlight reach (matches client cone radius)
+
+// movement / detection
+const SPEED = { babi: 5.4, hunter: 3.8, penjaga: 3.6 };
+const FRENZY_MULT = 1.25;
+const DASH_MULT = 1.55;
+const DASH_MS = 260;
+const DASH_CD = 4000;
+const DASH_CD_FRENZY = 2500;
+const ALARM_SEEN = 0.42;
+const ALARM_HEARD = 0.22;
+const ALARM_DECAY = 0.32;
+const SIGHT_RANGE = 6.5;
 const SIGHT_COS = Math.cos(0.55);
 const NEAR_SIGHT = 1.2;
+const HIDDEN_RANGE = 2.8;      // pig is hard to spot while disguised as a shadow
+const CLOAK_DELAY = 1.1;       // seconds standing still before disguising
 const HEAR_RANGE = 6;
 const NEAR_DIST = 1.3;
 const STEAL_SECONDS = 3;
+
+const envNum = (key, def) => { const v = Number(process.env[key]); return process.env[key] !== undefined && Number.isFinite(v) ? v : def; };
+
+// candle / oil / gust / frenzy (Penjaga Lilin loop)
+const CANDLE_MAX = 100;
+const CANDLE_START = 100;
+const CANDLE_BURN = envNum('BN_CANDLE_BURN', 0.55);      // ~180s of base burn
+const GUST_BURN_MULT = 3;      // wind gust burn unless the keeper calms the candle
+const GUST_MS = envNum('BN_GUST_MS', 6000);
+const GUST_FIRST_MIN = envNum('BN_GUST_FIRST', 12000);
+const GUST_FIRST_VAR = envNum('BN_GUST_FIRST_VAR', 8000);
+const GUST_GAP_MIN = envNum('BN_GUST_GAP', 16000);
+const GUST_GAP_VAR = envNum('BN_GUST_GAP_VAR', 10000);
+const OIL_FLAME = 45;
+const OIL_START = 1;
+const OIL_MAX = 4;
+const OIL_RESPAWN_MS = 15000;
+const OIL_DELIVER_RADIUS = 2.1;
+const FRENZY_GRACE_MS = envNum('BN_FRENZY_GRACE', 10000); // candle out this long -> Babi frenzy
+
+// hunter salt traps
+const TRAP_CD = 7000;
+const TRAP_LIFE = 25000;
+const TRAP_MAX = 6;
+const TRAP_STUN_MS = 1200;
+const TRAP_ALARM = 0.18;
+
+// mystic trace pings
+const TRACE_THRESHOLD = 0.45;
+const TRACE_PING_MS = 2600;
+const TRACE_PING_INTERVAL = 5000;
+
 const PIG_SPAWNS = [[-8, -20], [9, -21], [-10, -28], [10, -30], [0, -35], [0, -18]];
-const HUNTER_SPAWNS = [[-12, 3], [0, 3], [12, 3], [-7, 3], [8, 3], [0, 4], [-9, -6], [7, -7]];
-const HUNTER_COLORS = [0xd8d8d8, 0x46607a, 0x7a4a46, 0x4f6b45];
+const HUNTER_SPAWNS = [[-12, 3], [12, 3], [0, 3], [-7, 3], [8, 3], [0, 4], [-9, -6], [7, -7]];
+const HUNTER_COLORS = [0x46607a, 0x7a4a46, 0x4f6b45, 0xd8d8d8];
 const MP_LEVELS = [0, 1, 2];
 
 const queue = [];
@@ -42,8 +84,11 @@ const rooms = new Map();
 let nextId = 1;
 
 const now = () => Date.now();
+const round1 = (n) => Math.round(n * 10) / 10;
 const round2 = (n) => Math.round(n * 100) / 100;
 const round3 = (n) => Math.round(n * 1000) / 1000;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const roleLabel = (role) => (role === 'babi' ? 'babi' : role === 'penjaga' ? 'penjaga lilin' : 'hunter');
 
 function send(ws, obj) {
   if (ws && ws.readyState === 1) {
@@ -53,6 +98,10 @@ function send(ws, obj) {
 function hitSolid(solids, x, z, r) {
   for (const b of solids) if (Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r) return true;
   return false;
+}
+function clearLos(solids, ax, az, bx, bz) {
+  for (let k = 0.1; k < 1; k += 0.05) if (hitSolid(solids, ax + (bx - ax) * k, az + (bz - az) * k, 0)) return false;
+  return true;
 }
 function cleanName(name, id) {
   const s = String(name == null ? '' : name).replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16);
@@ -78,9 +127,6 @@ function removeFromQueue(player) {
   const i = queue.indexOf(player);
   if (i >= 0) queue.splice(i, 1);
 }
-function roomRoster(room) {
-  return room.players.map((p) => ({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color }));
-}
 function broadcastRoom(room) {
   if (!room || room.status !== 'lobby') return;
   for (const p of room.players) {
@@ -92,16 +138,20 @@ function pickSpawns(layout) {
   const safe = (x, z) => Math.abs(x) < B.x - 0.8 && z > B.z + 1 && z < 5.5 && !hitSolid(layout.solids, x, z, 0.6);
   const pigs = PIG_SPAWNS.filter(([x, z]) => safe(x, z));
   const pig = pigs[Math.floor(Math.random() * pigs.length)] || [0, Math.max(B.z + 4, -20)];
-  const pool = HUNTER_SPAWNS.filter(([x, z]) => safe(x, z) && Math.hypot(x - pig[0], z - pig[1]) > 12);
-  const hunters = [];
-  for (const c of pool) if (hunters.every((p) => Math.hypot(p[0] - c[0], p[1] - c[1]) > 5)) hunters.push(c);
-  for (const c of pool) if (hunters.length < 3 && !hunters.includes(c)) hunters.push(c);
-  // fallbacks if a layout ever blocks the fixed pools
-  for (let z = 3; hunters.length < 3 && z > B.z; z -= 3) for (let x = -B.x + 1; hunters.length < 3 && x < B.x; x += 3) {
-    if (Math.hypot(x - pig[0], z - pig[1]) > 12 && safe(x, z) && hunters.every((p) => Math.hypot(p[0] - x, p[1] - z) > 4)) hunters.push([x, z]);
+  let keeper = MP.keeperSpawn;
+  if (!safe(keeper.x, keeper.z) || Math.hypot(keeper.x - pig[0], keeper.z - pig[1]) < 12) {
+    const alt = HUNTER_SPAWNS.find(([x, z]) => safe(x, z) && Math.hypot(x - pig[0], z - pig[1]) > 12) || [0, 3];
+    keeper = { x: alt[0], z: alt[1] };
   }
-  while (hunters.length < 3) hunters.push([0, 3]);
-  return { pig: { x: pig[0], z: pig[1] }, hunters: hunters.slice(0, 3).map(([x, z]) => ({ x, z })) };
+  const pool = HUNTER_SPAWNS.filter(([x, z]) => safe(x, z) && Math.hypot(x - pig[0], z - pig[1]) > 12 && Math.hypot(x - keeper.x, z - keeper.z) > 4);
+  const hunters = [];
+  for (const c of pool) if (hunters.every((p) => Math.hypot(p[0] - c[0], p[1] - c[1]) > 4)) hunters.push(c);
+  for (const c of pool) if (hunters.length < 2 && !hunters.includes(c)) hunters.push(c);
+  for (let z = 3; hunters.length < 2 && z > B.z; z -= 3) for (let x = -B.x + 1; hunters.length < 2 && x < B.x; x += 3) {
+    if (Math.hypot(x - pig[0], z - pig[1]) > 12 && Math.hypot(x - keeper.x, z - keeper.z) > 4 && safe(x, z) && hunters.every((p) => Math.hypot(p[0] - x, p[1] - z) > 4)) hunters.push([x, z]);
+  }
+  while (hunters.length < 2) hunters.push([0, 3]);
+  return { pig: { x: pig[0], z: pig[1] }, keeper: { x: keeper.x, z: keeper.z }, hunters: hunters.slice(0, 2).map(([x, z]) => ({ x, z })) };
 }
 
 function startRound(room) {
@@ -121,24 +171,50 @@ function startRound(room) {
   room.sight = [0, 0, 0, 0];
   room.hear = [0, 0, 0, 0];
   room.stolen = room.layout.houses.map(() => false);
+  // candle / oil / traps / trace
+  room.flame = CANDLE_START;
+  room.oil = OIL_START;
+  room.oilSpots = MP.oilSpots.map((s) => ({ x: s.x, z: s.z, active: true, respawnAt: 0 }));
+  room.gustUntil = 0;
+  room.nextGustAt = now() + GUST_FIRST_MIN + Math.random() * GUST_FIRST_VAR;
+  room.candleOutSince = 0;
+  room.frenzy = false;
+  room.traps = [];
+  room.ping = null;
+  room.nextPingAt = 0;
+  room.trace = 0;
+
   const spawns = pickSpawns(room.layout);
+  const slots = room.players.map((_, i) => i);
   // randomize the pig every round, never the same player twice in a row
-  const choices = room.players.map((_, i) => i).filter((i) => i !== room.lastPigSlot);
-  const pigSlot = (choices.length ? choices : room.players.map((_, i) => i))[Math.floor(Math.random() * (choices.length || room.players.length))];
+  const pigChoices = slots.filter((i) => i !== room.lastPigSlot);
+  const pigSlot = (pigChoices.length ? pigChoices : slots)[Math.floor(Math.random() * (pigChoices.length || slots.length))];
   room.lastPigSlot = pigSlot;
+  // randomize the candle keeper among the remaining players (avoid repeating when possible)
+  const keepChoices = slots.filter((i) => i !== pigSlot && i !== room.lastKeeperSlot);
+  const keeperSlot = (keepChoices.length ? keepChoices : slots.filter((i) => i !== pigSlot))[Math.floor(Math.random() * (keepChoices.length || Math.max(1, slots.length - 1)))];
+  room.lastKeeperSlot = keeperSlot;
   let hunterNo = 0;
   room.players.forEach((p, slot) => {
     p.slot = slot;
-    p.role = slot === pigSlot ? 'babi' : 'hunter';
-    const sp = p.role === 'babi' ? spawns.pig : spawns.hunters[Math.min(2, hunterNo++)];
-    p.color = p.role === 'babi' ? 0xf2a6aa : HUNTER_COLORS[(slot + 1) % HUNTER_COLORS.length];
+    p.role = slot === pigSlot ? 'babi' : slot === keeperSlot ? 'penjaga' : 'hunter';
+    const sp = p.role === 'babi' ? spawns.pig : p.role === 'penjaga' ? spawns.keeper : spawns.hunters[hunterNo++];
+    p.color = p.role === 'babi' ? 0xf2a6aa : p.role === 'penjaga' ? 0xe6c36a : HUNTER_COLORS[(slot + 1) % HUNTER_COLORS.length];
     p.x = p.spawnX = sp.x;
     p.z = p.spawnZ = sp.z;
     p.r = 0;
     p.act = false;
+    p.actPrev = false;
     p.run = false;
     p.moving = false;
     p.lastInput = 0;
+    p.carry = 0;
+    p.still = 0;
+    p.hidden = false;
+    p.dashUntil = 0;
+    p.dashReadyAt = 0;
+    p.stunUntil = 0;
+    p.trapReadyAt = 0;
   });
   const roster = room.players.map((p) => ({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: { x: p.spawnX, z: p.spawnZ } }));
   for (const p of room.players) {
@@ -148,13 +224,13 @@ function startRound(room) {
       players: roster, you: { id: p.id, slot: p.slot, role: p.role }
     });
   }
-  console.log(`[room ${room.code}] round ${room.round} started (level ${room.layout.index}, quota ${room.quota}) - babi: ${room.players[pigSlot].name} | score babi ${room.score.babi} - ${room.score.hunter} hunter`);
+  console.log(`[room ${room.code}] round ${room.round} started (level ${room.layout.index}, quota ${room.quota}) - babi: ${room.players[pigSlot].name}, penjaga: ${room.players[keeperSlot].name} | score babi ${room.score.babi} - ${room.score.hunter} hunter`);
 }
 
 function tryMatch() {
   while (queue.length >= ROOM_SIZE) {
     const ps = queue.splice(0, ROOM_SIZE);
-    const room = { code: makeCode(), status: 'lobby', players: ps, hostId: ps[0].id, createdAt: now(), round: 0, score: { babi: 0, hunter: 0 }, lastPigSlot: -1 };
+    const room = { code: makeCode(), status: 'lobby', players: ps, hostId: ps[0].id, createdAt: now(), round: 0, score: { babi: 0, hunter: 0 }, lastPigSlot: -1, lastKeeperSlot: -1 };
     rooms.set(room.code, room);
     for (const p of ps) p.room = room;
     startRound(room);
@@ -190,15 +266,24 @@ function endRound(room, winner, reason, final = false) {
 }
 
 function sendSnapshot(room) {
+  const t = now();
   const ps = [];
   for (let slot = 0; slot < ROOM_SIZE; slot++) {
     const p = room.players.find((q) => q.slot === slot);
     if (!p) { ps.push(null); continue; }
-    ps.push([round2(p.x), round2(p.z), round3(p.r), p.act ? 1 : 0, p.run ? 1 : 0, p.moving ? 1 : 0]);
+    ps.push([
+      round2(p.x), round2(p.z), round3(p.r), p.act ? 1 : 0, p.run ? 1 : 0, p.moving ? 1 : 0,
+      p.carry ? 1 : 0, p.hidden ? 1 : 0, round1(Math.max(0, (p.stunUntil - t) / 1000))
+    ]);
   }
   const msg = {
     t: 'snap', tm: round2(room.time), al: round3(room.alarm), got: room.got, pr: round3(room.prog),
-    st: room.stolen, si: room.sight, he: room.hear, p: ps
+    st: room.stolen, si: room.sight, he: room.hear, p: ps,
+    fl: round1(room.flame), ol: room.oil, of: room.oilSpots.map((s) => (s.active ? 1 : 0)),
+    gu: room.gustUntil > t ? 1 : 0, gx: round1(Math.max(0, (room.gustUntil - t) / 1000)),
+    fz: room.frenzy ? 1 : 0, tc: round2(room.trace),
+    tr: room.traps.map((tr) => [round2(tr.x), round2(tr.z)]),
+    pg: room.ping && t < room.ping.until ? [round2(room.ping.x), round2(room.ping.z)] : null
   };
   for (const p of room.players) send(p.ws, msg);
 }
@@ -232,7 +317,7 @@ function leaveRoom(player) {
     const i = room.players.indexOf(player);
     if (i >= 0) room.players.splice(i, 1);
     player.role = null; player.slot = -1;
-    endRound(room, wasRole === 'babi' ? 'hunter' : 'babi', `${name} (${wasRole === 'babi' ? 'babi' : 'hunter'}) keluar — seri selesai.`, true);
+    endRound(room, wasRole === 'babi' ? 'hunter' : 'babi', `${name} (${roleLabel(wasRole)}) keluar — seri selesai.`, true);
     return;
   }
   if (room.status === 'roundover') {
@@ -273,7 +358,7 @@ function onMessage(player, raw) {
     case 'create': {
       leaveAll(player);
       player.name = cleanName(m.name, player.id);
-      const room = { code: makeCode(), status: 'lobby', players: [player], hostId: player.id, createdAt: now(), round: 0, score: { babi: 0, hunter: 0 }, lastPigSlot: -1 };
+      const room = { code: makeCode(), status: 'lobby', players: [player], hostId: player.id, createdAt: now(), round: 0, score: { babi: 0, hunter: 0 }, lastPigSlot: -1, lastKeeperSlot: -1 };
       player.room = room;
       rooms.set(room.code, room);
       broadcastRoom(room);
@@ -316,17 +401,28 @@ function onMessage(player, raw) {
       if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(r)) break;
       const B = room.layout.bounds;
       const t = now();
+      x = clamp(x, -B.x, B.x);
+      z = clamp(z, B.z, 6);
+      // Babi dash request (server owns cooldown/duration)
+      if (player.role === 'babi' && m.d && t >= player.dashReadyAt) {
+        player.dashUntil = t + DASH_MS;
+        player.dashReadyAt = t + (room.frenzy ? DASH_CD_FRENZY : DASH_CD);
+      }
       const dt = Math.min(0.5, Math.max(0.001, (t - (player.lastInput || t)) / 1000));
-      x = Math.max(-B.x, Math.min(B.x, x));
-      z = Math.max(B.z, Math.min(6, z));
       if (!player.lastInput) {
         player.lastInput = t;
         player.x = x; player.z = z; player.r = r;
         player.act = !!m.a; player.run = !!m.run; player.moving = false;
         break;
       }
+      let maxSpeed = SPEED[player.role] || 3;
+      if (player.role === 'babi') {
+        if (room.frenzy) maxSpeed *= FRENZY_MULT;
+        if (player.dashUntil > t) maxSpeed *= DASH_MULT;
+        if (player.stunUntil > t) { x = player.x; z = player.z; }
+      }
       const dx = x - player.x, dz = z - player.z, dist = Math.hypot(dx, dz);
-      const maxStep = SPEED[player.role] * dt * 1.4 + 0.4;
+      const maxStep = maxSpeed * dt * 1.45 + 0.42;
       if (dist > maxStep && dist > 0) { x = player.x + (dx / dist) * maxStep; z = player.z + (dz / dist) * maxStep; }
       player.moving = Math.hypot(x - player.x, z - player.z) > 0.015;
       player.x = x; player.z = z; player.r = r;
@@ -360,7 +456,7 @@ setInterval(() => {
         room.status = 'playing';
         room.startedAt = t;
         room.lastTick = t;
-        for (const p of room.players) { p.lastInput = 0; p.act = false; p.run = false; p.moving = false; }
+        for (const p of room.players) { p.lastInput = 0; p.act = false; p.actPrev = false; p.run = false; p.moving = false; }
         sendSnapshot(room);
       }
       continue;
@@ -385,10 +481,69 @@ setInterval(() => {
     room.lastTick = t;
     room.time = (t - room.startedAt) / 1000;
     const pig = room.players.find((p) => p.role === 'babi');
+    const keeper = room.players.find((p) => p.role === 'penjaga');
+    const hunters = room.players.filter((p) => p.role === 'hunter');
     if (!pig) { endRound(room, 'hunter', 'Babi tidak ditemukan.'); continue; }
+    const nearCandle = (p, r) => !!p && Math.hypot(p.x - MP.candle.x, p.z - MP.candle.z) < r;
 
-    // stealing (hold Ngepet while standing near an un-stolen house)
-    if (pig.act && !pig.moving) {
+    // ---- wind gusts (gangguan angin) ----
+    if (t >= room.nextGustAt && t >= room.gustUntil) {
+      room.gustUntil = t + GUST_MS;
+      room.nextGustAt = room.gustUntil + GUST_GAP_MIN + Math.random() * GUST_GAP_VAR;
+    }
+    const gust = t < room.gustUntil;
+
+    // ---- oil pickups respawn ----
+    for (const s of room.oilSpots) if (!s.active && t >= s.respawnAt) s.active = true;
+
+    // ---- candle tending (Penjaga Lilin) ----
+    const keeperCalming = !!(keeper && keeper.act && nearCandle(keeper, MP.candleRadius));
+    if (keeper && keeper.act && !keeper.actPrev && nearCandle(keeper, MP.candleRadius) && room.oil > 0 && room.flame < 95) {
+      room.oil--;
+      room.flame = Math.min(CANDLE_MAX, room.flame + OIL_FLAME);
+      if (room.flame > 0) { room.candleOutSince = 0; room.frenzy = false; }
+    }
+    const burn = CANDLE_BURN * (gust ? (keeperCalming ? 1 : GUST_BURN_MULT) : 1);
+    room.flame = Math.max(0, room.flame - burn * dt);
+    if (room.flame <= 0) {
+      if (!room.candleOutSince) room.candleOutSince = t;
+      if (t - room.candleOutSince >= FRENZY_GRACE_MS) room.frenzy = true;
+    } else {
+      room.candleOutSince = 0;
+      room.frenzy = false;
+    }
+
+    // ---- hunter salt traps ----
+    if (room.traps.length) room.traps = room.traps.filter((tr) => tr.expiresAt > t);
+    for (const h of hunters) {
+      if (h.act && !h.actPrev && t >= h.trapReadyAt && room.traps.length < TRAP_MAX) {
+        room.traps.push({ x: h.x, z: h.z, owner: h.id, expiresAt: t + TRAP_LIFE });
+        h.trapReadyAt = t + TRAP_CD;
+      }
+    }
+
+    // ---- oil pickup / delivery (hunter & penjaga) ----
+    for (const p of room.players) {
+      if (p.role === 'babi') continue;
+      if (!p.carry) {
+        for (const s of room.oilSpots) {
+          if (s.active && Math.hypot(p.x - s.x, p.z - s.z) < MP.oilRadius) {
+            s.active = false; s.respawnAt = t + OIL_RESPAWN_MS; p.carry = true;
+            break;
+          }
+        }
+      } else if (nearCandle(p, OIL_DELIVER_RADIUS)) {
+        p.carry = false;
+        room.oil = Math.min(OIL_MAX, room.oil + 1);
+      }
+    }
+
+    // ---- pig shadow cloak ----
+    if (pig.moving || pig.act) pig.still = 0; else pig.still += dt;
+    pig.hidden = !pig.moving && !pig.act && pig.still >= CLOAK_DELAY && !(pig.stunUntil > t);
+
+    // ---- stealing (hold Ngepet while standing near an un-stolen house) ----
+    if (pig.act && !pig.moving && !(pig.stunUntil > t)) {
       const hi = room.layout.houses.findIndex((h, i) => !room.stolen[i] && Math.hypot(h.x - pig.x, h.z - pig.z) < NEAR_DIST);
       if (hi >= 0) {
         room.prog += dt / STEAL_SECONDS;
@@ -396,36 +551,65 @@ setInterval(() => {
       } else room.prog = 0;
     } else room.prog = 0;
 
-    // hunters' flashlights + pig noise (per-hunter for fog-of-war intel)
+    // ---- salt trap triggers ----
+    if (room.traps.length) {
+      const hitIdx = room.traps.findIndex((tr) => Math.hypot(tr.x - pig.x, tr.z - pig.z) < MP.trapRadius);
+      if (hitIdx >= 0) {
+        const tr = room.traps.splice(hitIdx, 1)[0];
+        room.alarm = Math.min(1, room.alarm + TRAP_ALARM);
+        pig.stunUntil = t + TRAP_STUN_MS;
+        pig.dashUntil = 0;
+        room.ping = { x: pig.x, z: pig.z, until: t + 3000 };
+        const by = room.players.find((p) => p.id === tr.owner);
+        const evt = { t: 'trap', x: round2(pig.x), z: round2(pig.z), by: by ? by.name : '' };
+        for (const p of room.players) send(p.ws, evt);
+      }
+    }
+
+    // ---- mystic trace ping ----
+    room.trace = Math.min(1, (room.got / room.quota) * 0.7 + (room.time / ROUND_SECONDS) * 0.5);
+    if (room.trace >= TRACE_THRESHOLD && t >= room.nextPingAt) {
+      const jx = clamp(pig.x + (Math.random() * 2 - 1) * 2.4, -room.layout.bounds.x, room.layout.bounds.x);
+      const jz = clamp(pig.z + (Math.random() * 2 - 1) * 2.4, room.layout.bounds.z, 6);
+      room.ping = { x: jx, z: jz, until: t + TRACE_PING_MS };
+      room.nextPingAt = t + TRACE_PING_INTERVAL;
+    }
+    if (room.ping && t >= room.ping.until) room.ping = null;
+
+    // ---- sight & hearing (per-player intel) ----
     const sight = [0, 0, 0, 0], hear = [0, 0, 0, 0];
     let seen = false, heard = false;
     for (const h of room.players) {
-      if (h.role !== 'hunter') continue;
+      if (h.role === 'babi') continue;
       const dx = pig.x - h.x, dz = pig.z - h.z, d = Math.hypot(dx, dz);
       let s = false;
-      if (d < NEAR_SIGHT) s = true;
-      else if (d <= SIGHT_RANGE) {
-        const dot = (-Math.sin(h.r) * dx - Math.cos(h.r) * dz) / (d || 1);
-        if (dot >= SIGHT_COS) {
-          let blocked = false;
-          for (let k = 0.1; k < 1; k += 0.05) {
-            if (hitSolid(room.layout.solids, h.x + dx * k, h.z + dz * k, 0)) { blocked = true; break; }
-          }
-          if (!blocked) s = true;
+      if (h.role === 'hunter') {
+        // shadow cloak: hunters must be right next to the pig (or shine the flashlight at it within 2.8)
+        const range = pig.hidden ? HIDDEN_RANGE : SIGHT_RANGE;
+        if (d < NEAR_SIGHT) s = true;
+        else if (d <= range) {
+          const dot = (-Math.sin(h.r) * dx - Math.cos(h.r) * dz) / (d || 1);
+          if (dot >= SIGHT_COS && clearLos(room.layout.solids, h.x, h.z, pig.x, pig.z)) s = true;
         }
+      } else if (h.role === 'penjaga') {
+        // candle keeper's lantern ward aura (all around, blocked by walls)
+        if (d <= MP.keeperSight && clearLos(room.layout.solids, h.x, h.z, pig.x, pig.z)) s = true;
       }
       const hrd = !!(pig.run && pig.moving && d < HEAR_RANGE);
-      sight[h.slot] = s ? 1 : 0; hear[h.slot] = hrd ? 1 : 0;
-      if (s) seen = true; if (hrd) heard = true;
+      sight[h.slot] = s ? 1 : 0;
+      hear[h.slot] = hrd ? 1 : 0;
+      if (s) seen = true;
+      if (hrd) heard = true;
     }
     room.sight = sight;
     room.hear = hear;
-    room.alarm = Math.max(0, Math.min(1, room.alarm + (seen ? ALARM_SEEN : heard ? ALARM_HEARD : -ALARM_DECAY) * dt));
+    room.alarm = clamp(room.alarm + (seen ? ALARM_SEEN : heard ? ALARM_HEARD : -ALARM_DECAY) * dt, 0, 1);
 
     if (room.got >= room.quota) { endRound(room, 'babi', `Babi berhasil mencuri ${room.got} rumah!`); continue; }
     if (room.alarm >= 1) { endRound(room, 'hunter', 'Babi tertangkap basah oleh cahaya senter!'); continue; }
     if (room.time >= ROUND_SECONDS) { endRound(room, 'hunter', 'Waktu habis! Babi gagal menyelesaikan ngepet.'); continue; }
     sendSnapshot(room);
+    for (const p of room.players) p.actPrev = p.act;
   }
 }, TICK_MS);
 
@@ -480,7 +664,9 @@ server.on('upgrade', (req, socket, head) => {
 wss.on('connection', (ws) => {
   const player = {
     id: 'p' + nextId++, ws, name: '', room: null, slot: -1, role: null,
-    x: 0, z: 0, r: 0, spawnX: 0, spawnZ: 0, act: false, run: false, moving: false, lastInput: 0, lastChat: 0, color: 0
+    x: 0, z: 0, r: 0, spawnX: 0, spawnZ: 0, act: false, actPrev: false, run: false, moving: false,
+    lastInput: 0, lastChat: 0, color: 0, carry: 0, still: 0, hidden: false,
+    dashUntil: 0, dashReadyAt: 0, stunUntil: 0, trapReadyAt: 0
   };
   ws.isAlive = true;
   ws.player = player;

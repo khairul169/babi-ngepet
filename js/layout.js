@@ -87,5 +87,15 @@
     };
   }
 
-  return { LEVELS: LEVELS, generate: generate };
+  // shared multiplayer world positions / tuning used by both server and client
+  var MP = {
+    candle: { x: 0, z: 0.8 },
+    keeperSpawn: { x: 0, z: 3 },
+    oilSpots: [{ x: -10, z: -9 }, { x: 10, z: -9 }, { x: -10, z: -20 }, { x: 10, z: -20 }],
+    candleRadius: 1.9,
+    oilRadius: 1.25,
+    trapRadius: 0.9,
+    keeperSight: 3.2
+  };
+  return { LEVELS: LEVELS, generate: generate, MP: MP };
 });
