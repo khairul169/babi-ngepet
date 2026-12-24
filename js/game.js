@@ -40,7 +40,6 @@ const roofM = mat(0xffffff, { side: THREE.DoubleSide, map: tex('roof', 3, 2) });
 const wallM = mat(0xffffff, { map: tex('wall') });
 const creamM = mat(0xffffff, { map: tex('cream'), emissive: 0x2a1c08 });
 const wood = mat(0xffffff, { map: tex('wood') }), bamboo = mat(0xffffff, { map: tex('bamboo') }), leaf = mat(0x2f6b2c, { side: THREE.DoubleSide }), dark = mat(0x15161c, { roughness: 0.4 });
-const skin = mat(0xb9805a), pink = mat(0xe79a9e, { roughness: 0.6 }), sack = mat(0xffffff, { map: tex('sack') });
 const world = new THREE.Group();
 scene.add(world);
 let root = scene, OX = 0, OZ = 0;
@@ -185,61 +184,39 @@ function place(fn, ox, oz) {
 }
 const moon = new THREE.Mesh(new THREE.SphereGeometry(1.5, 32, 24), new THREE.MeshBasicMaterial({ fog: false, map: tex('moon') }));
 scene.add(moon);
-const bytes = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer;
-const skinTex = tex('wall', 2, 2);
-function model(name, parent, x = 0, y = 0, z = 0, tint) {
-    const d = MODELS[name], pos = Float32Array.from(new Int16Array(bytes(d.p)), v => v / 1000), c = new Uint8Array(bytes(d.c));
-    const col = Float32Array.from(c, v => Math.pow(v / 255, 2.2)), uv = new Float32Array(pos.length / 3 * 2), sh = new THREE.Color(tint || 0).convertSRGBToLinear();
-    for (let i = 0; i < pos.length / 3; i++) {
-        uv[i * 2] = pos[i * 3] + pos[i * 3 + 2];
-        uv[i * 2 + 1] = pos[i * 3 + 1];
-        if (tint && c[i * 3] === 255 && c[i * 3 + 2] === 255)
-            col.set([sh.r, sh.g, sh.b], i * 3);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.setIndex(new THREE.BufferAttribute(new Uint16Array(bytes(d.i)), 1));
-    g.computeVertexNormals();
-    return mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.65, bumpMap: skinTex, bumpScale: 0.006 }), x, y, z, parent);
+let PIG_MODEL = null, VILLAGER_MODEL = null;
+const PIG_SCALE = 1.3, VILLAGER_SCALE = 1.8;
+function makeCharRig(tpl, scale) {
+    const inst = tpl.spawn();
+    inst.root.rotation.y = Math.PI; // GLB models face +Z; game characters face local -Z
+    inst.root.scale.setScalar(scale);
+    inst.root.position.y = -tpl.bounds.min[1] * scale; // feet on the ground (y=0)
+    const root = new THREE.Group();
+    root.add(inst.root);
+    return { root, inst, play: inst.play, update: inst.update };
 }
-const pig = new THREE.Group(), body = new THREE.Group();
-pig.add(body);
+const pig = new THREE.Group();
 scene.add(pig);
-model('pig', body);
-for (const s of [-1, 1])
-    ball(0.035, dark, s * 0.17, 0.92, -0.86, body), ball(0.028, dark, s * 0.05, 0.74, -1.15, body);
-const tail = new THREE.Group();
-tail.position.set(0, 0.82, 0.77);
-body.add(tail);
-tube(Array.from({ length: 24 }, (_, i) => { const a = i / 23 * 8.5, r = 0.085 - i * 0.002; return [Math.sin(a) * r, Math.cos(a) * r - 0.08, i * 0.004]; }), 0.022, pink, tail);
-const bagGeo = new THREE.SphereGeometry(0.34, 40, 28), bp = bagGeo.attributes.position;
-for (let i = 0; i < bp.count; i++) {
-    const x = bp.getX(i), y = bp.getY(i), z = bp.getZ(i), n = 1 + 0.09 * Math.sin(x * 19 + z * 7) * Math.sin(y * 23 + x * 5), sq = (v) => Math.sign(v) * Math.pow(Math.abs(v) / 0.34, 0.7) * 0.34;
-    bp.setXYZ(i, sq(x) * n, sq(y) * n * 0.55, sq(z) * n * 1.2);
-}
-bagGeo.computeVertexNormals();
-mesh(bagGeo, sack, -0.08, 1.13, 0.08, body).rotation.z = 0.2;
-tube([[-0.1, 1.2, -0.22], [0.2, 1.09, -0.4], [0.36, 0.82, -0.46], [0, 0.45, -0.45], [-0.37, 0.8, -0.35], [-0.25, 1.15, -0.2]], 0.022, bamboo, body);
-const legs = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => { const l = new THREE.Group(); l.position.set(x * 0.25, 0.54, z * 0.38); body.add(l); model('pleg', l); return l; });
+let pigRig = null;
 function guard(path, shirt) {
     const g = new THREE.Group();
     world.add(g);
     g.position.set(path[0][0], 0, path[0][1]);
-    model('man', g, 0, 0, 0, shirt);
-    const lg = [-1, 1].map(s => { const l = new THREE.Group(); l.position.set(s * 0.12, 0.96, 0); g.add(l); model('mleg', l); return l; });
-    cyl(0.05, 0.04, 0.22, dark, 0.43, 0.83, -0.14, g).rotation.x = Math.PI / 2;
+    const rig = makeCharRig(VILLAGER_MODEL, VILLAGER_SCALE);
+    g.add(rig.root);
+    rig.play('Idle', 0);
+    // the model already holds a flashlight in its right hand (local +X after the facing flip)
+    ball(0.055, mat(0xffe2a0, { emissive: 0xffd27a, emissiveIntensity: 1.2 }), 0.335, 0.79, -0.16, g);
     const spot = new THREE.SpotLight(0xffe2a0, 2, 10, 0.5, 0.5);
-    spot.position.set(0.4, 1, -0.2);
-    spot.target.position.set(0.4, 0, -4);
+    spot.position.set(0.33, 0.86, -0.2);
+    spot.target.position.set(0.33, 0, -4);
     if (guards.length < 3)
         g.add(spot, spot.target);
     const cone = new THREE.Mesh(new THREE.CircleGeometry(DIFF[save.diff].range, 24, Math.PI / 2 - 0.55, 1.1), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.12, depthWrite: false }));
     cone.rotation.x = -Math.PI / 2;
     cone.position.y = 0.03;
     g.add(cone);
-    return { g, legs: lg, cone, path, i: 1, wait: 3 };
+    return { g, rig, cone, path, i: 1, wait: 3, anim: 'Idle' };
 }
 let guards = [];
 const LEVELS = BABI_WORLD.LEVELS;
@@ -257,7 +234,8 @@ catch { } };
 let level = 0, peak = 0, bounds = { x: 21, z: -52 };
 function build(index, npcs = true) {
     const data = BABI_WORLD.generate(index);
-    world.traverse((o) => o.geometry && o.geometry.dispose());
+    world.traverse((o) => { if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared))
+        o.geometry.dispose(); });
     world.clear();
     solids.length = houses.length = 0;
     guards = [];
@@ -414,11 +392,11 @@ function start(i, run_ = true) {
     spotted = false;
     pig.position.set(0, 0, 0);
     pig.rotation.y = 0;
-    body.position.y = 0;
-    body.rotation.z = 0;
     camYaw = 0;
     camPitch = 0.25;
     drags.clear();
+    if (pigRig)
+        pigRig.play('Idle', 0);
     if (run_) {
         state = 'play';
         $('menu').hidden = true;
@@ -570,8 +548,8 @@ let mpTrapMeshes = [];
 let mpTrapSig = '';
 let mpPingMesh = null;
 const pigCloak = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 12), new THREE.MeshBasicMaterial({ color: 0x05060c, transparent: true, opacity: 0.62, depthWrite: false }));
-pigCloak.position.set(0, 0.72, 0);
-pigCloak.scale.set(1.15, 1.05, 1.3);
+pigCloak.position.set(0, 0.45, 0);
+pigCloak.scale.set(1.05, 0.85, 1.2);
 pigCloak.visible = false;
 pig.add(pigCloak);
 function disposeObj(o) {
@@ -787,38 +765,42 @@ function makeLabel(text, color) {
     return sp;
 }
 function makeHunter(color) {
+    void color;
     const g = new THREE.Group();
     world.add(g);
-    model('man', g, 0, 0, 0, color);
-    const plLegs = [-1, 1].map(s => { const l = new THREE.Group(); l.position.set(s * 0.12, 0.96, 0); g.add(l); model('mleg', l); return l; });
-    cyl(0.05, 0.04, 0.22, dark, 0.43, 0.83, -0.14, g).rotation.x = Math.PI / 2;
-    ball(0.055, mat(0xffe2a0, { emissive: 0xffd27a, emissiveIntensity: 1.5 }), 0.43, 0.83, -0.26, g);
+    const rig = makeCharRig(VILLAGER_MODEL, VILLAGER_SCALE);
+    g.add(rig.root);
+    rig.play('Idle', 0);
+    ball(0.055, mat(0xffe2a0, { emissive: 0xffd27a, emissiveIntensity: 1.5 }), 0.335, 0.79, -0.16, g);
     const spot = new THREE.SpotLight(0xffe2a0, 2, 8.5, 0.55, 0.45);
-    spot.position.set(0.4, 1, -0.2);
-    spot.target.position.set(0.4, 0, -4);
+    spot.position.set(0.33, 0.86, -0.2);
+    spot.target.position.set(0.33, 0, -4);
     g.add(spot, spot.target);
     const cone = new THREE.Mesh(new THREE.CircleGeometry(6.5, 32, Math.PI / 2 - 0.55, 1.1), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.15, depthWrite: false, side: THREE.DoubleSide }));
     cone.rotation.x = -Math.PI / 2;
     cone.position.y = 0.04;
     g.add(cone);
-    return { g, legs: plLegs, cone };
+    return { g, rig, cone };
 }
 function makeKeeper(color) {
+    void color;
     const g = new THREE.Group();
     world.add(g);
-    model('man', g, 0, 0, 0, color);
-    const plLegs = [-1, 1].map(s => { const l = new THREE.Group(); l.position.set(s * 0.12, 0.96, 0); g.add(l); model('mleg', l); return l; });
-    cyl(0.04, 0.04, 0.26, dark, 0.43, 0.86, -0.12, g);
-    ball(0.075, mat(0xffd27a, { emissive: 0xffb24a, emissiveIntensity: 2 }), 0.43, 1.02, -0.12, g);
+    const rig = makeCharRig(VILLAGER_MODEL, VILLAGER_SCALE);
+    g.add(rig.root);
+    rig.play('Idle', 0);
+    // warm lantern held in the left hand (local -X after the facing flip)
+    ball(0.085, mat(0xffd27a, { emissive: 0xffb24a, emissiveIntensity: 2 }), -0.3, 0.74, -0.1, g);
+    ball(0.2, new THREE.MeshBasicMaterial({ color: 0xffb43c, transparent: true, opacity: 0.22, depthWrite: false }), -0.3, 0.74, -0.1, g);
     const glow = new THREE.PointLight(0xffb45a, 1.7, 6.5);
-    glow.position.set(0.4, 1.1, -0.2);
+    glow.position.set(-0.3, 0.92, -0.1);
     g.add(glow);
     // Penjaga Lilin is on the pig's team: this is only a decorative warm floor glow, no detection.
     const cone = new THREE.Mesh(new THREE.CircleGeometry(1.25, 28), new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide }));
     cone.rotation.x = -Math.PI / 2;
     cone.position.y = 0.035;
     g.add(cone);
-    return { g, legs: plLegs, cone };
+    return { g, rig, cone };
 }
 function roleTitle(role) { return role === 'babi' ? '🐷 BABI' : role === 'penjaga' ? '🕯️ PENJAGA LILIN' : '🔦 HUNTER'; }
 function roleNameId(role) { return role === 'babi' ? 'Babi' : role === 'penjaga' ? 'Penjaga Lilin' : 'Hunter'; }
@@ -1130,10 +1112,10 @@ function startMultiplayer(msg) {
     drags.clear();
     pig.position.set(0, 0, 0);
     pig.rotation.y = 0;
-    body.position.y = 0;
-    body.rotation.z = 0;
     pigCloak.visible = false;
     pig.visible = true;
+    if (pigRig)
+        pigRig.play('Idle', 0);
     const M = {
         ws: mpWs, myId: msg.you.id, role: msg.you.role, slot: msg.you.slot, code: msg.code, level: msg.level,
         quota: msg.quota, duration: msg.duration, round: msg.round || 1,
@@ -1146,17 +1128,16 @@ function startMultiplayer(msg) {
     mp = M;
     for (const p of msg.players) {
         const isPig = p.role === 'babi';
-        let avatar, plLegs, cone = null;
+        let avatar, rig = null, cone = null;
         if (isPig) {
             avatar = pig;
-            plLegs = legs;
             avatar.position.set(p.spawn.x, 0, p.spawn.z);
             avatar.rotation.y = 0;
         }
         else {
             const h = p.role === 'penjaga' ? makeKeeper(p.color) : makeHunter(p.color);
             avatar = h.g;
-            plLegs = h.legs;
+            rig = h.rig;
             cone = h.cone;
             avatar.position.set(p.spawn.x, 0, p.spawn.z);
             avatar.rotation.y = 0;
@@ -1169,7 +1150,7 @@ function startMultiplayer(msg) {
             avatar.add(label);
             label.visible = false;
         }
-        M.players.push({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: p.spawn, x: p.spawn.x, z: p.spawn.z, r: 0, tx: p.spawn.x, tz: p.spawn.z, tr: 0, act: false, run: false, moving: false, carry: false, hidden: false, stun: 0, avatar, legs: plLegs, cone, label, isPig, walk: 0 });
+        M.players.push({ id: p.id, slot: p.slot, name: p.name, role: p.role, color: p.color, spawn: p.spawn, x: p.spawn.x, z: p.spawn.z, r: 0, tx: p.spawn.x, tz: p.spawn.z, tr: 0, act: false, run: false, moving: false, carry: false, hidden: false, stun: 0, avatar, rig, cone, label, isPig, walk: 0 });
     }
     M.local = M.players.find(p => p.id === M.myId) || null;
     mpFocus = M.local ? M.local.avatar : pig;
@@ -1376,16 +1357,20 @@ function updateMP(dt) {
         pig.position.x = me.x;
         pig.position.z = me.z;
         me.r = pig.rotation.y;
-        legs.forEach((l, i) => (l.rotation.x = moving ? Math.sin(me.walk + (i % 2) * Math.PI) * 0.6 : 0));
-        body.position.y = stealing ? -0.18 : moving ? Math.abs(Math.sin(me.walk)) * 0.04 : 0;
-        body.rotation.z = stealing ? Math.sin(performance.now() / 1000 * 14) * 0.07 : 0;
-        body.rotation.x = dashing ? -0.18 : 0;
+        if (pigRig) {
+            const pigAnim = stunned ? 'Idle' : stealing ? 'Act' : dashing ? 'Run' : moving ? (running ? 'Run' : 'Walk') : 'Idle';
+            pigRig.play(pigAnim, 0.14, pigAnim === 'Walk' ? 1.05 : 1);
+        }
     }
     else {
         me.r = camYaw;
         me.avatar.position.set(me.x, 0, me.z);
         me.avatar.rotation.y = camYaw;
-        me.legs.forEach((l, i) => (l.rotation.x = moving ? Math.sin(me.walk + (i % 2) * Math.PI) * 0.6 : 0));
+        if (me.rig) {
+            const anim = moving ? (running ? 'Run' : 'Walk') : 'Idle';
+            me.rig.play(anim, 0.16, running ? 1.05 : 1.15);
+            me.rig.update(dt);
+        }
     }
     // local action press edges (hunter: salt trap local cooldown display)
     if (me.role === 'hunter' && using && !M.actPrev && nowP >= M.trapReadyAt)
@@ -1406,8 +1391,18 @@ function updateMP(dt) {
         a.rotation.y = p.r;
         if (dist > 0.02)
             p.walk += dt * 10;
-        const movingRemote = dist > 0.02;
-        p.legs.forEach((l, i) => (l.rotation.x = movingRemote ? Math.sin(p.walk + (i % 2) * Math.PI) * 0.6 : 0));
+        if (p.isPig) {
+            // remote pig: the pig's own client steers the shared pig model; teammates/hunters only animate it from snapshots
+            if (!isPig && pigRig) {
+                const pigAnim = p.act ? 'Act' : p.moving ? (p.run ? 'Run' : 'Walk') : 'Idle';
+                pigRig.play(pigAnim, 0.16, pigAnim === 'Walk' ? 1.05 : 1);
+            }
+        }
+        else if (p.rig) {
+            const anim = p.moving ? (p.run ? 'Run' : 'Walk') : 'Idle';
+            p.rig.play(anim, 0.16, p.run ? 1.05 : 1.15);
+            p.rig.update(dt);
+        }
         if (p.cone)
             p.cone.material.color.set(p.role === 'penjaga' ? 0xffc46b : M.sight[p.slot] ? 0xff3b30 : 0xffe08a);
         if (p.label)
@@ -1537,11 +1532,12 @@ function update(dt) {
     const moving = len > 0.1 && speed > 0;
     if (moving)
         walk += dt * speed * 4;
-    legs.forEach((l, i) => (l.rotation.x = moving ? Math.sin(walk + (i % 2) * Math.PI) * 0.6 : 0));
     const near = houses.find(h => !h.done && Math.hypot(h.x - pig.position.x, h.z - pig.position.z) < 1.3);
     prog = near && stealing ? prog + dt / 3 : 0;
-    body.position.y = stealing ? -0.18 : moving ? Math.abs(Math.sin(walk)) * 0.04 : 0;
-    body.rotation.z = stealing ? Math.sin(time * 14) * 0.07 : 0; // gesek badan ritual
+    if (pigRig) {
+        const pigAnim = stealing ? 'Act' : moving ? (running ? 'Run' : 'Walk') : 'Idle';
+        pigRig.play(pigAnim, 0.16, pigAnim === 'Walk' ? 1.05 : 1);
+    }
     if (near && prog >= 1) {
         near.done = true;
         near.mark.visible = false;
@@ -1570,7 +1566,7 @@ function update(dt) {
             g.z += dz / d * DIFF[save.diff].speed * dt;
             step = true;
         }
-        q.legs.forEach((l, i) => (l.rotation.x = step ? Math.sin(time * 6 + i * Math.PI) * 0.45 : 0));
+        q.rig.play(step ? 'Walk' : 'Idle', 0.2, step ? 1.1 : 1);
         q.cone.material.color.set(s ? 0xff3b30 : 0xffe08a);
     }
     if (seen && !spotted)
@@ -1611,6 +1607,10 @@ function frame(now) {
             }
         }
     }
+    if (pigRig)
+        pigRig.update(dt);
+    for (const q of guards)
+        q.rig.update(dt);
     const focus = mode === 'multi' && mpFocus ? mpFocus : pig;
     const tx = focus.position.x, tz = focus.position.z, flat = Math.cos(camPitch), rise = Math.sin(camPitch);
     const ox = Math.sin(camYaw) * flat, oz = Math.cos(camYaw) * flat;
@@ -1625,7 +1625,6 @@ function frame(now) {
     cam.lookAt(look.set(tx, 1.3, tz));
     moon.position.set(cam.position.x - 12, 12.5, cam.position.z - 40);
     houses.forEach(h => h.mark.scale.setScalar(1 + Math.sin(now / 250) * 0.08));
-    tail.rotation.z = Math.sin(now / 200) * 0.3;
     if (mode === 'multi' && mp) {
         const M = mp;
         if (mpCandleFlame) {
@@ -1668,7 +1667,25 @@ function frame(now) {
     requestAnimationFrame(frame);
 }
 level = Math.min(save.unlocked, LEVELS.length - 1);
-start(level, false);
-home();
-cam.position.set(0, 2.4, 4.3);
-requestAnimationFrame(frame);
+function bootModels() {
+    state = 'menu';
+    openScreen('sub', 'Babi Ngepet', 'Memuat model 3D…');
+    const sources = ['assets/models/pig.glb', 'assets/models/villager.glb'];
+    Promise.all(sources.map((u) => BABI_GLB.load(u))).then((res) => {
+        PIG_MODEL = res[0];
+        VILLAGER_MODEL = res[1];
+        pigRig = makeCharRig(PIG_MODEL, PIG_SCALE);
+        pig.add(pigRig.root);
+        pigRig.play('Idle', 0);
+        start(level, false);
+        home();
+        cam.position.set(0, 2.4, 4.3);
+        last = performance.now();
+        requestAnimationFrame(frame);
+    }).catch((err) => {
+        console.error('Gagal memuat model 3D', err);
+        openScreen('sub', 'Gagal memuat model', 'Model 3D gagal dimuat (' + (err && err.message ? err.message : err) + '). Pastikan game dibuka lewat server (bukan file://), lalu coba lagi.');
+        button('Coba Lagi', () => location.reload(), 'on');
+    });
+}
+bootModels();

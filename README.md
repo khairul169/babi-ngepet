@@ -10,7 +10,7 @@ Static client only:
 npx serve .        # or: python3 -m http.server 8000
 ```
 
-Do not open `index.html` directly from disk: textures need a server.
+Do not open `index.html` directly from disk: textures and the GLB character models need a server (`fetch`).
 
 Multiplayer server (also serves the static game + WebSocket on one port):
 
@@ -104,8 +104,39 @@ Resolution order: `?ws=` query → `MP_PROD_WS_URL` → `localStorage` → local
 - Snapshots carry positions/roles, per-slot act/run/carry/hidden/stun, stolen houses, alarm, per-player sight/hear flags (hunters only), candle flame, oil reserve, oil-spot availability, gust state, frenzy, trace, traps and ping position.
 - The server is authoritative for round rules: steal progress, alarm, line-of-sight raycasts against the shared deterministic layout (`js/layout.js` — used by both the browser renderer and Node), candle/oil/gust/frenzy, salt traps, dash/stun speed caps, scoring, round transitions and role randomization.
 
+## 3D models (rigged, animated, mobile-optimized)
+
+Characters are real skinned GLB models loaded at runtime by `js/glb.js` (small dependency-free glTF-binary loader on top of the bundled three.js r149: skinning, WebP textures, `AnimationMixer` clips). The old procedural models (`js/models.js`) are gone.
+
+| File | Used for | Rig | Clips | Mesh | Textures | Size |
+|---|---|---|---|---|---|---|
+| `assets/models/pig.glb` | Babi Ngepet | 17 joints (spine, head, ears, tail, 4 legs) | `Idle`, `Walk`, `Run`, `Act` (Ngepet ritual) | ~4.2k tris | 512² WebP basecolor + normal | ~312 KB |
+| `assets/models/villager.glb` | Warga (single-player), Hunter, Penjaga Lilin | 23 joints (Mixamo/UAL-style humanoid) | `Idle`, `Walk`, `Run` | ~3.3k tris | 512² WebP basecolor + normal | ~295 KB |
+
+How they are optimized for mobile:
+- Raw Meshy sources (`assets/models/*_asset.glb`, not committed — see `.gitignore`) were 14 MB (pig: 59k verts / 20k tris + 3×2048² textures) and 9.8 MB (villager: 26k verts / 8.8k tris + 3×2048² textures). The build welds duplicate vertices, decimates with Blender's collapse decimator, keeps only basecolor + normal (roughness is a scalar, metallic = 0; the metallicRoughness map is dropped), resizes textures to 512² and encodes them as WebP (`export_image_format=WEBP`, quality 78).
+- Both models are skinned on the GPU, one material each, shared geometry/textures/clips between instances (every guard/hunter/penjaga gets its own bones + mixer; the pig rig is persistent).
+- Runtime: loading both characters is ~0.6 MB total (over 20× smaller than the raw assets); the boot screen shows "Memuat model 3D…" until they are ready.
+
+Animation:
+- **Villager**: retargeted from the CC0 **Universal Animation Library** by Quaternius (`Idle_Loop` → `Idle`, `Walk_Loop` → `Walk`, `Jog_Fwd_Loop` → `Run`). Torso/head copy world rest-deltas (keeps hip/shoulder twist), limbs aim along the source bone directions, then baked to keyframes on the villager rig. Source: `UAL1_Standard.glb` (see below).
+- **Pig**: authored procedurally on its own rig in `tools/build_models.py` (trot walk with diagonal leg pairs, bouncy dash run, idle breathing/ear/tail motion, rooting `Act` with snout down and hind wiggle).
+- Game logic picks clips per state: pig → `Idle` / `Walk` / `Run` (running/dash/frenzy) / `Act` (holding Ngepet); villagers → `Idle` when standing/looking, `Walk` when patrolling, `Run` for Shift-run Hunters/keepers (single-player guards always use `Walk`).
+
+Rebuilding the models (optional, needs Blender 5.2+):
+```bash
+# 1. Download the CC0 UAL1 source (7.6 MB) from the NafisRayan/Animate-Rigged-Humanoid-No-Blender repo:
+#    "Universal Animation Library[Standard]/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb"
+# 2. Keep the raw Meshy GLBs in assets/models/ (babi_ngepet_pig_asset.glb, villager_character_asset.glb).
+blender -b --factory-startup --python tools/build_models.py -- --ual /path/to/UAL1_Standard.glb
+# options: --only pig | --only villager
+```
+Details and credits: `assets/models/README.md`. The `village_house_asset.glb` source is currently unused.
+
 ## Build (TypeScript → js/game.js)
 
 ```bash
 npx -p typescript@5.6.3 tsc src/game.ts --target es2019 --lib dom,es2019 --strict --outDir js
 ```
+
+`js/glb.js` is plain ES5 JavaScript (no build step). The multiplayer server's static file handler includes `.glb` (`model/gltf-binary`) and `.webp` MIME types.

@@ -1,1 +1,8 @@
 node_modules/
+server/node_modules/
+
+# Raw source character models (large Meshy GLBs); processed outputs pig.glb & villager.glb are committed.
+# Rebuild them with tools/build_models.py — see assets/models/README.md.
+assets/models/babi_ngepet_pig_asset.glb
+assets/models/villager_character_asset.glb
+assets/models/village_house_asset.glb
