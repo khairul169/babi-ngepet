@@ -54,11 +54,18 @@ If you serve the client separately on localhost (e.g. `npx serve .` on port 3000
 - Flashlight cone (range 6.5, aimed by the camera) raises the alarm while on the pig; running noise within 6 also contributes. Alarm full = Tim Hunter wins; 5 stolen houses or timeout = Tim Babi wins.
 - **Jebakan garam** (salt trap): press `Garam` (Space / button) to place a trap at your feet (7s cooldown, up to 6 active, lasts 25s). A pig stepping on it is stunned for 1.2s, breaks its shadow cloak, takes +0.18 alarm, and is pinged to the team for 3s. Only Hunters can place traps.
 - **Oil runner**: can carry oil cans to the altar reserve, but cannot relight the candle.
+- **Indikator ritual Ngepet**: while the pig is performing Ngepet at a house, Hunters see a pulsing crimson beacon at that house (ground rings + vertical light pillar, world marker at the house), a pulsing red ring on their radar, and a flashing HUD badge `🩸 RITUAL NGEPET! NN% · cari sumbernya!` with a red screen-edge glow. It disappears as soon as Ngepet stops or completes.
 - **Reduced vision / more fog of war for hunters**: hunters get a much shorter 3D fog distance (near 4.5 / far 19 vs 9 / 32 for Tim Babi), a stronger vignette, a smaller radar reveal radius (house range 18 vs 27, teammate range 11 vs 18). Pig and Penjaga never appear on hunter radar except via trace/trap pings. Nametags are hidden for the pig and only show up close for teammates (occluded by walls).
 
 ### Controls
 
 WASD / joystick move, drag or Q/E camera, Shift run, Space / act button (context: Ngepet / Rawat / Garam), F or Dash button (pig only), Esc leaves an active multiplayer round. Chat input takes keyboard focus while typing.
+
+### World, atmosphere & single-player bots
+
+- **Horror atmosphere**: dark desaturated night lighting and deep blue-black fog, a blood-tinted moon with halo, gradient sky dome with twinkling stars, drifting ground-mist sprites, fireflies, flickering warm point lights, occasional distant lightning flashes, plus a CSS vignette/film-grain overlay. Audio is layered: eerie wind + low drone (`assets/sfx/night.wav`) sits under the crickets, and a heartbeat loop (`assets/sfx/heartbeat.wav`) rises with alarm or while a Ngepet ritual is underway. Multiplayer role fog distances (hunter 4.5/19 vs Tim Babi 9/32) are unchanged.
+- **Ritual awareness in single-player**: while the pig is performing Ngepet, the same crimson ritual beacon appears at the target house and patrol guards sense the ritual — their flashlight cone turns orange, they walk toward the house to investigate, and the hint shows `Warga mendekat!`. Guards still only raise the alarm when they actually see or hear the pig.
+- **Dense village & vegetation**: grid houses every 10.5 m (levels 1–4: 4×3, levels 5–8: 5×4) with plaster houses, log cabins, the blue shed, concrete perimeter/backyard walls with pillars, modular wooden fences, clothes lines, mopeds, and trees/ferns/mushrooms kept clear of roofs. Grass uses a cut-out tuft sprite (`assets/textures/grass_tuft.webp`) on crossed alpha-tested cards — thousands of tufts in a single `InstancedMesh`; scattered fences, walls, trees, ferns and mushrooms are batched into InstancedMeshes as well to keep draw calls low on low-end devices.
 
 ### Server tuning (optional env vars)
 
@@ -101,45 +108,59 @@ Resolution order: `?ws=` query → `MP_PROD_WS_URL` → `localStorage` → local
 
 - Client → server: `queue`, `create`, `join`, `leave`, `input`, `chat`, `ping`. Inputs carry `x, z, r, a (act), run, d (pig dash request)`.
 - Server → client: `queued`, `room`, `start`, `snap`, `over`, `cancelled`, `chat`, `trap`, `error`, `pong`.
-- Snapshots carry positions/roles, per-slot act/run/carry/hidden/stun, stolen houses, alarm, per-player sight/hear flags (hunters only), candle flame, oil reserve, oil-spot availability, gust state, frenzy, trace, traps and ping position.
+- Snapshots carry positions/roles, per-slot act/run/carry/hidden/stun, stolen houses, the house index currently being robbed (`nh`, `-1` when none — drives the hunter ritual indicator), alarm, per-player sight/hear flags (hunters only), candle flame, oil reserve, oil-spot availability, gust state, frenzy, trace, traps and ping position.
 - The server is authoritative for round rules: steal progress, alarm, line-of-sight raycasts against the shared deterministic layout (`js/layout.js` — used by both the browser renderer and Node), candle/oil/gust/frenzy, salt traps, dash/stun speed caps, scoring, round transitions and role randomization.
 
 ## 3D models (rigged, animated, mobile-optimized)
 
-Characters are real skinned GLB models loaded at runtime by `js/glb.js` (small dependency-free glTF-binary loader on top of the bundled three.js r149: skinning, WebP textures, `AnimationMixer` clips). The old procedural models (`js/models.js`) are gone.
+Characters and world props are real skinned/static GLB models loaded at runtime by `js/glb.js` (small dependency-free glTF-binary loader on top of the bundled three.js r149: skinning, multi-material static meshes, WebP textures, alpha cutout/blend, `AnimationMixer` clips). The old procedural models (`js/models.js`) are gone.
 
-| File | Used for | Rig | Clips | Mesh | Textures | Size |
-|---|---|---|---|---|---|---|
-| `assets/models/pig.glb` | Babi Ngepet | 17 joints (spine, head, ears, tail, 4 legs) | `Idle`, `Walk`, `Run`, `Act` (Ngepet ritual) | ~4.2k tris | 512² WebP basecolor + normal | ~312 KB |
-| `assets/models/villager.glb` | Warga (single-player), Hunter, Penjaga Lilin | 23 joints (Mixamo/UAL-style humanoid) | `Idle`, `Walk`, `Run` | ~3.3k tris | 512² WebP basecolor + normal | ~295 KB |
-| `assets/models/house.glb` | All village houses (grid + porch/shed landmarks), scaled 6.5× | static mesh | — | ~3.5k tris | 512² WebP basecolor + normal | ~230 KB |
-| `assets/models/tree.glb` | Trees: boundary, garden and house-side trees (height 5–8 m) | static mesh | — | 816 tris | 256² WebP RGBA cutout (alphaTest) | ~74 KB |
+| File | Used for | Details | Mesh | Textures | Size |
+|---|---|---|---|---|---|
+| `assets/models/pig.glb` | Babi Ngepet | 17-joint rig, clips `Idle`/`Walk`/`Run`/`Act` | ~4.2k tris | 512² WebP basecolor + normal | ~312 KB |
+| `assets/models/villager.glb` | Warga (single-player), Hunter, Penjaga Lilin | 23-joint rig, clips `Idle`/`Walk`/`Run` | ~3.3k tris | 512² WebP basecolor + normal | ~295 KB |
+| `assets/models/house.glb` | Plaster village house (grid `wall` houses + porch landmarks), 6.5× | static, 1 material | ~3.5k tris | 512² WebP basecolor + normal | ~230 KB |
+| `assets/models/cabin.glb` | Wooden log cabin — grid `cream` houses, 1.1× | static, 7 materials (incl. glass) | 4.2k tris | 6× 256² WebP basecolor | ~491 KB |
+| `assets/models/shed.glb` | Blue worn shed — `shedHouse` landmark, 1.1× | static, 6 materials (incl. glass) | 2.1k tris | 5× 256² WebP basecolor | ~188 KB |
+| `assets/models/scooter.glb` | Suzuki PV 50 moped under the shed lean-to | static, 1 material | 3.7k tris | 512² WebP basecolor + normal | ~167 KB |
+| `assets/models/clothesline.glb` | Old metal clothes line with rags at the laundry spot | static, 1 material, normalized 1.9 m tall | 2.8k tris | 512² WebP basecolor | ~130 KB |
+| `assets/models/fence.glb` | Tall wooden plank fence section (garden/yards, batched) | static, 2.30 m long × 1.62 m tall | 305 tris | 512² WebP basecolor | ~56 KB |
+| `assets/models/fence_long.glb` | Long wooden fence section (garden/yards, batched) | static, 2.27 m long × 1.25 m tall | 694 tris | 512² WebP basecolor | ~83 KB |
+| `assets/models/wall.glb` / `wall_pillar.glb` | Concrete perimeter/backyard walls & pillars (`data.walls`, batched) | static, 5.0×3.07×0.42 m panel / 0.75×3.06×0.81 m pillar | 20 / 52 tris | 512² WebP basecolor + normal | ~79 / ~81 KB |
+| `assets/models/tree.glb` | Tree variant A (boundary / garden / house-side trees) | static, normalized height 1.0 | 816 tris | 256² WebP RGBA cutout | ~74 KB |
+| `assets/models/tree2.glb` | Tree variant B (mixed ~38% into all trees) | static, 2 materials (bark + cutout leaves), height 1.0 | 1.1k tris | 512² WebP bark + 512×256 RGBA leaves | ~215 KB |
+| `assets/models/fern.glb` / `fern2.glb` | Ferns scattered around trees, garden and houses | static, alpha-cutout | 116 / 162 tris | 512×256 / 256×512 WebP RGBA | ~52 / 44 KB |
+| `assets/models/mushroom.glb` | Tiny mushroom clusters near trees/houses | static, alpha-cutout | 4 tris | 256² WebP RGBA | ~15 KB |
 
 How they are optimized for mobile:
-- Raw sources live in `assets/models/src/` (gitignored): 14 MB pig (59k verts / 20k tris), 9.8 MB villager (26k verts / 8.8k tris), 16.6 MB house (35.5k verts / 13k tris) — each with 3×2048² PNG textures — and a 0.17 MB tree pack (two 816/813-tri trees, 256² RGBA PNG). The build welds duplicate vertices, decimates characters/house with Blender's collapse decimator, keeps only what's needed (basecolor + normal for opaque meshes; basecolor with alpha cutout for the tree; metallicRoughness dropped), and encodes textures as WebP (`export_image_format=WEBP`).
-- One material per model. Character geometry/textures/clips are shared between instances (each guard/hunter/penjaga gets its own bones + mixer; pig rig is persistent). Houses and trees are static `Mesh` instances from their GLB (geometry + textures shared; cream houses get a warm material tint; tree material uses `alphaTest` cutout, double-sided).
-- Runtime: all three model downloads total ~0.9 MB (vs ~40 MB raw); boot screen shows "Memuat model 3D…" until ready.
-- House size: `house.glb` is normalized (footprint ~1.0, height 0.77) and rendered at `HOUSE_SCALE = 6.5` → ~5 m tall, ~6.5 m roof footprint; the model walls/veranda (~5.1 m square) are centered on the house origin and the shared layout collider/mark matches that (`w=d=5.1`, steal mark 3.75 m in front of the house origin).
-- Trees: `tree.glb` (Tree 1 from the low-poly pack) is normalized to height 1.0 with trunk base at origin; game scales 5–8 m per tree. `js/glb.js` supports static meshes and `MASK`/`BLEND` alpha modes.
+- Raw sources live in `assets/models/src/` (gitignored): pig/villager/house (~13.5/9.4/15.8 MB Meshy GLBs), plus Sketchfab/user packs — `wooden_log_cabin` 14.0 MB, `worn_shed` 13.3 MB, `low_poly_vegetation_for_games` 5.8 MB (17 objects / 17 materials), `mobile_optimized_suzuki_pv_50` 2.0 MB, `Old_cloth_Line_game_asset` 18.4 MB, `Modular_fence_sections_of_wooden_planks` 5.0 MB, `tree_low_poly_lowpoly` 0.17 MB, `wall_low_poly` 4.0 MB (panel + pillars). The build bakes node transforms, welds/decimates where needed (cabin 8.8k→4.2k tris, clothesline 4.6k→2.8k, pig/villager/house as before), drops metallicRoughness/AO textures, keeps only basecolor (+ normal for pig/villager/house/scooter/wall), resizes textures (256² for multi-material buildings, 512² for single-material props/foliage/walls) and encodes everything as WebP.
+- Multi-material meshes (cabin 7 mats, shed 6, tree2 2) are joined into one mesh with multiple primitives; `js/glb.js` clones materials per instance and shares geometry/textures across instances. Glass stays `BLEND`; foliage uses `alphaTest` `MASK` (cutoff 0.4).
+- Runtime: all 16 GLB models total ~2.45 MB, plus the standalone grass sprite `assets/textures/grass_tuft.webp` (~28 KB, keyed out of the supplied grass PNG by `tools/build_grass.py`); boot screen shows "Memuat model 3D…" until ready.
+- House sizes / layout (`js/layout.js`): dense village grid with spacing `S = 10.5` m and rows starting at `Z0 = -25` — levels 1–4 use 4×3 houses, levels 5–8 use 5×4 (`bounds = { x: cols*S/2, z: Z0 - (rows-1)*S - 6 }`, `cellSize: S`). `house.glb` at 6.5× → 5.1×5.1 m collider, steal mark 3.75 m in front; `cabin.glb` at 1.1× → 5.2×3.8 m collider, mark 2.95 m in front; `shed.glb` at 1.1× → 6.0×4.0 m collider, mark 3.15 m in front. Grid houses with `cream` material use the log cabin; `wall` houses use the plaster house. All marks are reachable on all 8 levels.
+- Concrete walls: `js/layout.js` generates deterministic perimeter side walls at `x = ±(bounds.x - 0.5)`, a back wall at `bounds.z + 1.2`, corner/front pillars, and backyard walls on non-last rows (hash < 0.42); their colliders are added to `solids` so server and client agree. The client renders all entries of `data.walls` as batched `wall.glb` / `wall_pillar.glb` instances at `WALL_SCALE = 0.85`.
+- Props: the Suzuki PV 50 sits under the shed lean-to and at extra yard spots; the old metal clothes line is placed at `clothes` spots and some yards; modular plank fences (tall + long) line gardens and alleys; ferns, mushrooms and the second tree variant from the vegetation pack are scattered around yards, alleys, houses and boundary trees. Scattered fences, walls, trees, ferns and mushrooms are collected into `batchRecs` and flushed into `InstancedMesh` batches (one draw call per model primitive).
+- Trees: both tree GLBs are normalized to height 1.0 with trunk base at origin; boundary/garden trees are 5–8 m and yard trees are capped at ~3.5–4.5 m, mixing variants deterministically (~38% `tree2`). Every tree goes through `treeClear()`/`houseRoofHalf()`, which reject positions whose canopy radius (`height * 0.35` for `tree.glb`, `height * 0.42` for `tree2.glb`, + 0.2 m) would overlap any house roof or leave the playable bounds, so trees never clip into houses.
 
 Animation:
 - **Villager**: retargeted from the CC0 **Universal Animation Library** by Quaternius (`Idle_Loop` → `Idle`, `Walk_Loop` → `Walk`, `Jog_Fwd_Loop` → `Run`). Torso/head copy world rest-deltas (keeps hip/shoulder twist), limbs aim along the source bone directions, then baked to keyframes on the villager rig. Source: `UAL1_Standard.glb` (see below).
 - **Pig**: authored procedurally on its own rig in `tools/build_models.py` (trot walk with diagonal leg pairs, bouncy dash run, idle breathing/ear/tail motion, rooting `Act` with snout down and hind wiggle).
-- **Tree**: low-poly tree model static mesh; leaves use an alpha-cutout WebP texture (`alphaMode: MASK`, cutoff 0.4) so foliage blends into the night scene and casts leafy shadows.
 - Game logic picks clips per state: pig → `Idle` / `Walk` / `Run` (running/dash/frenzy) / `Act` (holding Ngepet); villagers → `Idle` when standing/looking, `Walk` when patrolling, `Run` for Shift-run Hunters/keepers (single-player guards always use `Walk`).
 
 Rebuilding the models (optional, needs Blender 5.2+):
 ```bash
 # 1. Download the CC0 UAL1 source (7.6 MB) from the NafisRayan/Animate-Rigged-Humanoid-No-Blender repo:
 #    "Universal Animation Library[Standard]/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb"
-# 2. Keep the raw source GLBs in assets/models/src/ (pig, villager, house, tree_low_poly_lowpoly.glb).
+# 2. Keep the raw source GLBs in assets/models/src/.
 blender -b --factory-startup --python tools/build_models.py -- --ual /path/to/UAL1_Standard.glb
-# options: --only pig | --only villager | --only house | --only tree | --only both (pig+villager) | --only all
-# (--only pig, --only house and --only tree do not need the UAL file)
+# options: --only pig | villager | house | tree | cabin | shed | scooter | clothesline | fence | wall | vegetation | props (all new props incl. wall) | both | all
+# (--only pig/house/tree/props/... do not need the UAL file)
+# standalone assets:
+python tools/build_grass.py    # keyed grass tuft -> assets/textures/grass_tuft.webp
+python tools/gen_audio.py      # eerie ambience night.wav + heartbeat.wav -> assets/sfx/
 ```
-Details and credits: `assets/models/README.md`. Tree asset credit: "Tree low poly lowpoly" by **00amza** (Sketchfab, CC-BY-4.0).
+Details and credits: `assets/models/README.md`. Asset credit summary: tree by 00amza (CC-BY-4.0), cabin & shed by donnichols (CC-BY-4.0), vegetation by denoises (CC-BY-4.0), Suzuki PV 50 by Jorma Rysky (CC-BY-4.0), Wall low poly by adventurer (CC-BY-4.0) — all via Sketchfab; clothes line, modular fence and grass sprite sources were supplied without embedded license metadata.
 
-Lighting note: the directional shadow now uses `bias` + `normalBias` (`PCFSoftShadowMap`) to avoid shadow-acne banding on the pig's skin and clothes.
+Lighting note: the directional shadow uses `bias` + `normalBias` (`PCFSoftShadowMap`) to avoid shadow-acne banding on the pig's skin and clothes; atmosphere layers (sky dome, stars, mist, fireflies, lightning, flicker, heartbeat) are all cheap CPU/Points/Sprite updates with no extra render passes, and grass/props are GPU-instanced.
 
 ## Build (TypeScript → js/game.js)
 

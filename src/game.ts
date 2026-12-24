@@ -5,20 +5,21 @@ declare const BABI_WORLD: any;
 // Kosongkan '' untuk mode lokal (ws://localhost:8787/ws). Bisa di-override lewat ?ws=wss://...
 const MP_PROD_WS_URL = '';
 type Box = { x: number; z: number; w: number; d: number };
-type Guard = { g: any; rig: any; cone: any; path: number[][]; i: number; wait: number; anim?: string };
+type Guard = { g: any; rig: any; cone: any; path: number[][]; i: number; wait: number; anim?: string; alert: number };
 type House = { x: number; z: number; mark: any; done: boolean };
 
 const R = new THREE.WebGLRenderer({ antialias: true });
 R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
 R.outputEncoding = THREE.sRGBEncoding; document.body.prepend(R.domElement);
+const FOG_COLOR = 0x0b101b;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x111c3a); scene.fog = new THREE.Fog(0x111c3a, 20, 55);
+scene.background = new THREE.Color(0x05070f); scene.fog = new THREE.Fog(FOG_COLOR, 20, 55);
 const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 150);
 const resize = () => { R.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); };
 addEventListener('resize', resize); resize();
 
-scene.add(new THREE.HemisphereLight(0x7f95d0, 0x2a2118, 0.65));
-const sun = new THREE.DirectionalLight(0x9db4ff, 0.7); sun.position.set(-8, 16, 4); sun.castShadow = true;
+const hemi = new THREE.HemisphereLight(0x3f527a, 0x0b0908, 0.44); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xa8bccb, 0.55); sun.position.set(-8, 16, 4); sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25 });
 // Kill shadow acne on curved/skinned surfaces (diagonal banding on the pig & villagers):
@@ -26,13 +27,56 @@ Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25 })
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.06; sun.shadow.radius = 1.5;
 scene.add(sun);
 
+// ---- horror atmosphere: canvas glow textures, night-sky dome, stars, moon halo, mist, fireflies ----
+function glowTexture(size: number, rgb: string, mid = 0.5): any {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const x = c.getContext('2d')!, g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, `rgba(${rgb},1)`); g.addColorStop(mid, `rgba(${rgb},0.42)`); g.addColorStop(1, `rgba(${rgb},0)`);
+  x.fillStyle = g; x.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c); t.minFilter = THREE.LinearFilter; return t;
+}
+const mistTex = glowTexture(128, '150,170,192', 0.5);
+const dotTex = glowTexture(64, '224,255,170', 0.25);
+const haloBloodTex = glowTexture(128, '255,120,70', 0.32);
+const skyGroup = new THREE.Group(); scene.add(skyGroup);
+let skyStarMat: any = null;
+{
+  const skyGeo = new THREE.SphereGeometry(105, 24, 14);
+  const sp = skyGeo.attributes.position, cols = new Float32Array(sp.count * 3);
+  const cZen = new THREE.Color(0x010308), cMid = new THREE.Color(0x08101c), cHor = new THREE.Color(0x282030), col = new THREE.Color();
+  for (let i = 0; i < sp.count; i++) {
+    const t = Math.max(0, Math.min(1, sp.getY(i) / 105));
+    if (t < 0.28) col.copy(cHor).lerp(cMid, t / 0.28); else col.copy(cMid).lerp(cZen, (t - 0.28) / 0.72);
+    cols[i * 3] = col.r; cols[i * 3 + 1] = col.g; cols[i * 3 + 2] = col.b;
+  }
+  skyGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
+  sky.renderOrder = -30; skyGroup.add(sky);
+  const starN = 280, spar = new Float32Array(starN * 3); let seed = 987654321;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let i = 0; i < starN; i++) {
+    const az = rnd() * Math.PI * 2, el = 0.1 + rnd() * 1.35, r = 98, ce = Math.cos(el);
+    spar[i * 3] = Math.cos(az) * ce * r; spar[i * 3 + 1] = Math.sin(el) * r; spar[i * 3 + 2] = Math.sin(az) * ce * r;
+  }
+  const sgeo = new THREE.BufferGeometry(); sgeo.setAttribute('position', new THREE.BufferAttribute(spar, 3));
+  skyStarMat = new THREE.PointsMaterial({ color: 0xb4c4d8, size: 0.55, sizeAttenuation: true, transparent: true, opacity: 0.55, depthWrite: false, fog: false });
+  const stars = new THREE.Points(sgeo, skyStarMat); stars.renderOrder = -29; skyGroup.add(stars);
+}
+let mistSprites: any[] = [], fireflyPoints: any = null, fireflyBase: Float32Array | null = null, fireflyPhase: Float32Array = new Float32Array(0);
+let nextFlash = 0, flashUntil = 0;
+const flashColor = new THREE.Color(0x8fa6c8);
+const flickerLights: any[] = [];
+
 const loader = new THREE.TextureLoader();
 function tex(name: string, rx = 1, ry = 1) {
   const t = loader.load(`assets/textures/${name}.png`); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.encoding = THREE.sRGBEncoding; return t;
 }
 const sfx = (n: string) => new Audio(`assets/sfx/${n}.wav`);
-const sounds = { coin: sfx('coin'), alert: sfx('alert'), oink: sfx('oink'), crickets: sfx('crickets') };
-sounds.crickets.loop = true;
+const sounds = { coin: sfx('coin'), alert: sfx('alert'), oink: sfx('oink'), crickets: sfx('crickets'), night: sfx('night'), heart: sfx('heartbeat') };
+sounds.crickets.loop = sounds.night.loop = sounds.heart.loop = true;
+sounds.crickets.volume = 0.5; sounds.night.volume = 0.55; sounds.heart.volume = 0;
+const ambience = () => { sounds.crickets.play().catch(() => {}); sounds.night.play().catch(() => {}); };
+const stopAmbience = () => { sounds.crickets.pause(); sounds.night.pause(); sounds.heart.pause(); };
 const play = (a: HTMLAudioElement) => { a.currentTime = 0; a.play().catch(() => {}); };
 let spotted = false;
 const mat = (color: number, o: object = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...o });
@@ -55,11 +99,26 @@ const ground = mesh(new THREE.PlaneGeometry(240, 240), mat(0xffffff, { map: tex(
 
 const solids: Box[] = [], houses: House[] = [];
 const solid = (x: number, z: number, w: number, d: number) => solids.push({ x: x + OX, z: z + OZ, w, d });
-function glow(color: number, x: number, y: number, z: number, i = 1, dist = 8) { const l = new THREE.PointLight(color, i, dist); l.position.set(x, y, z); root.add(l); }
+function glow(color: number, x: number, y: number, z: number, i = 1, dist = 8) {
+  const l = new THREE.PointLight(color, i, dist); l.position.set(x, y, z);
+  l.userData.base = i; l.userData.ph = Math.abs(x * 1.7 + z * 2.3) % 6.283; flickerLights.push(l); root.add(l);
+}
 
-function house(x: number, z: number, rot: number, m: any) {
-  // Real village house GLB (front porch faces local +Z, same as the old procedural doors/windows).
+function house(x: number, z: number, rot: number, m: any, kind: string = 'house') {
+  // Front porch/doors face local +Z for every house model. Models are grounded at y=0 (Blender base baked).
   const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rot; root.add(g);
+  if (kind === 'cabin' && CABIN_MODEL) {
+    const h = CABIN_MODEL.spawn();
+    h.root.scale.setScalar(CABIN_SCALE);
+    g.add(h.root);
+    return;
+  }
+  if (kind === 'shed' && SHED_MODEL) {
+    const h = SHED_MODEL.spawn();
+    h.root.scale.setScalar(SHED_SCALE);
+    g.add(h.root);
+    return;
+  }
   if (!HOUSE_MODEL) return;
   const h = HOUSE_MODEL.spawn();
   h.root.scale.setScalar(HOUSE_SCALE);
@@ -68,15 +127,102 @@ function house(x: number, z: number, rot: number, m: any) {
   if (m === creamM) h.material.color.set(0xfff0da); // warm cream variant
   g.add(h.root);
 }
-function addTree(x: number, z: number, height: number, rot = 0) {
-  // tree.glb (Tree 1 from tree_low_poly_lowpoly.glb): normalized to height 1.0, trunk base at y=0.
-  if (!TREE_MODEL) return null;
-  const t = TREE_MODEL.spawn();
+type BatchRec = { model: any; x: number; z: number; rot: number; s: number };
+let batchRecs: BatchRec[] = [];
+function isBatchedModel(model: any) {
+  return model === FERN_MODEL || model === FERN2_MODEL || model === MUSHROOM_MODEL ||
+    model === FENCE_MODEL || model === FENCE_LONG_MODEL || model === WALL_MODEL || model === WALL_PILLAR_MODEL ||
+    model === TREE_MODEL || model === TREE2_MODEL;
+}
+// Batch all scattered props/vegetation into a handful of InstancedMeshes (1 draw call per model/part)
+function flushBatches() {
+  if (!batchRecs.length) return;
+  const groups = new Map<any, BatchRec[]>();
+  for (const r of batchRecs) {
+    let arr = groups.get(r.model);
+    if (!arr) { arr = []; groups.set(r.model, arr); }
+    arr.push(r);
+  }
+  const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3(), mat4 = new THREE.Matrix4(), up = new THREE.Vector3(0, 1, 0);
+  for (const [model, recs] of groups) {
+    const probe = model.spawn();
+    probe.root.updateMatrixWorld(true);
+    const parts: any[] = [];
+    probe.root.traverse((o: any) => { if (o.isMesh) parts.push(o); });
+    const small = model === FERN_MODEL || model === FERN2_MODEL || model === MUSHROOM_MODEL;
+    for (const part of parts) {
+      const im = new THREE.InstancedMesh(part.geometry, part.material, recs.length);
+      for (let i = 0; i < recs.length; i++) {
+        const r = recs[i];
+        pos.set(r.x, 0, r.z); quat.setFromAxisAngle(up, r.rot); scl.setScalar(r.s);
+        mat4.compose(pos, quat, scl); mat4.multiply(part.matrixWorld);
+        im.setMatrixAt(i, mat4);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.castShadow = !small; im.receiveShadow = true; im.frustumCulled = false;
+      world.add(im);
+    }
+  }
+  batchRecs.length = 0;
+}
+function addProp(model: any, x: number, z: number, s: number, rot = 0, parent?: any) {
+  if (!model) return null;
+  if (isBatchedModel(model)) {
+    batchRecs.push({ model: model, x: x + OX, z: z + OZ, rot: rot, s: s });
+    return { batched: true };
+  }
+  const m = model.spawn();
+  m.root.position.set(x, 0, z);
+  m.root.rotation.y = rot;
+  m.root.scale.setScalar(s);
+  (parent || root).add(m.root);
+  return m;
+}
+function treeHash(a: number, b: number) {
+  const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+  return v - Math.floor(v);
+}
+let worldData: any = null;
+function houseRoofHalf(h: any): [number, number] {
+  // Half extents of the roof/footprint (x, z in house-local space) used to keep trees from clipping houses.
+  if (h.kind === 'cabin') return [2.57 * CABIN_SCALE, 1.80 * CABIN_SCALE];
+  if (h.kind === 'shed') return [3.22 * SHED_SCALE, 2.17 * SHED_SCALE];
+  return [3.25, 3.25];
+}
+function treeClear(data: any, x: number, z: number, height: number, model: any) {
+  // Reject tree positions whose canopy would overlap any house roof (or leave the playable bounds).
+  if (!data) return true;
+  if (Math.abs(x) > data.bounds.x - 0.6 || z > 5.2 || z < data.bounds.z + 0.6) return false;
+  const rad = height * (model === TREE2_MODEL ? 0.42 : 0.35) + 0.2;
+  for (const h of data.houses) {
+    const hf = houseRoofHalf(h);
+    const dx = x - h.hx, dz = z - h.hz, co = Math.cos(h.rot), si = Math.sin(h.rot);
+    const lx = co * dx - si * dz, lz = si * dx + co * dz;
+    if (Math.abs(lx) < hf[0] + rad && Math.abs(lz) < hf[1] + rad) return false;
+  }
+  return true;
+}
+function addTreeLike(model: any, x: number, z: number, height: number, rot = 0) {
+  // tree.glb / tree2.glb are normalized to height 1.0 with trunk base at y=0.
+  if (!model) return null;
+  const wx = x + OX, wz = z + OZ;
+  if (worldData && !treeClear(worldData, wx, wz, height, model)) return null;
+  if (isBatchedModel(model)) {
+    batchRecs.push({ model: model, x: wx, z: wz, rot: rot, s: height });
+    return { batched: true };
+  }
+  const t = model.spawn();
   t.root.position.set(x, 0, z);
   t.root.rotation.y = rot;
   t.root.scale.setScalar(height);
   root.add(t.root);
   return t;
+}
+function addTree(x: number, z: number, height: number, rot = 0) { return addTreeLike(TREE_MODEL, x, z, height, rot); }
+function addTreeMix(x: number, z: number, height: number, rot = 0, seedX?: number, seedZ?: number) {
+  // Mix the two tree variants (approx 38% tree2 from the vegetation pack).
+  const use2 = !!TREE2_MODEL && treeHash(seedX === undefined ? x : seedX, seedZ === undefined ? z : seedZ) < 0.38;
+  return addTreeLike(use2 ? TREE2_MODEL : TREE_MODEL, x, z, height, rot);
 }
 const leafM = new THREE.MeshStandardMaterial({ map: loader.load('assets/textures/leaf.png'), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.7 });
 leafM.map.encoding = THREE.sRGBEncoding;
@@ -92,41 +238,133 @@ function porchHouse() {
   house(7.2, -4, -Math.PI / 2, creamM);
   cyl(0.26, 0.2, 0.46, mat(0x2f3a2c), 4.2, 0.23, -1.9);
   leaves(4.2, 0.54, -1.9, 8, 0.9);
+  addProp(FERN2_MODEL, 3.9, -1.2, 0.55, 0.9);
+  addProp(MUSHROOM_MODEL, 4.55, -1.55, 1.0, 1.4);
   glow(0xffb45a, 4.0, 2.6, -4, 1.25, 9.5);
 }
 function shedHouse() {
-  house(-1.6, -14, 0, wallM);
-  // lean-to bike shelter in front of the veranda (house front base z=-11.5, roof drip ~-10.7)
-  box(3.8, 0.06, 1.7, mat(0x8190ad, { metalness: 0.4 }), -1.2, 2.45, -9.85).rotation.x = 0.2;
-  for (const x of [-3, 0.7]) cyl(0.07, 0.07, 2.4, wood, x, 1.2, -9.2);
-  const chrome = mat(0xaab0bb, { metalness: 0.8, roughness: 0.3 }), paint = mat(0x141a3a, { metalness: 0.6, roughness: 0.25 });
-  const bz = -9.95;
-  for (const x of [-1.55, -0.15]) { mesh(new THREE.TorusGeometry(0.31, 0.085, 12, 32), dark, x, 0.4, bz); for (let i = 0; i < 5; i++) cyl(0.012, 0.012, 0.56, chrome, x, 0.4, bz).rotation.z = i * Math.PI / 5; tube([[x - 0.36, 0.55, bz], [x, 0.83, bz], [x + 0.36, 0.55, bz]], 0.05, paint); }
-  ball(0.3, paint, -0.95, 0.72, bz, root, [1.5, 0.75, 0.6]); ball(0.2, chrome, -0.85, 0.45, bz, root, [1.4, 0.9, 0.7]); ball(0.2, dark, -0.45, 0.91, bz, root, [2, 0.4, 0.7]);
-  tube([[-1.55, 0.4, bz + 0.1], [-1.34, 1, bz + 0.05], [-1.28, 1.15, bz]], 0.035, chrome); tube([[-1.28, 1.15, bz - 0.25], [-1.3, 1.11, bz], [-1.28, 1.15, bz + 0.25]], 0.025, dark);
-  ball(0.13, paint, -1.38, 1.04, bz); tube([[-0.9, 0.35, bz + 0.2], [-0.3, 0.32, bz + 0.22], [0.15, 0.46, bz + 0.22]], 0.05, chrome);
-  cyl(0.3, 0.22, 0.45, dark, -3.6, 0.22, -9.0);
-  leaves(-3.6, 0.8, -9.0, 8, 0.8);
+  // Blue worn shed landmark (kind 'shed', 1.1x): lean-to bike shelter + Suzuki PV50 moped in front of the veranda.
+  house(-1.6, -14, 0, wallM, 'shed');
+  box(3.9, 0.06, 1.7, mat(0x8190ad, { metalness: 0.4 }), -1.2, 2.5, -11.1).rotation.x = 0.2;
+  for (const x of [-3.15, 0.75]) cyl(0.07, 0.07, 2.5, wood, x, 1.25, -10.2);
+  addProp(SCOOTER_MODEL, -1.2, -11.25, 1.0, 0);
+  cyl(0.3, 0.22, 0.45, dark, -3.75, 0.22, -10.0);
+  leaves(-3.75, 0.8, -10.0, 8, 0.8);
+  addProp(FERN_MODEL, -3.4, -9.45, 0.5, 0.4);
 }
 function garden() {
-for (let i = 0; i < 12; i++) { const z = 1.8 - i * 0.34; const h = 1.9 + (i % 3) * 0.15; cyl(0.06, 0.07, h, bamboo, -2.9, h / 2, z); for (let y = 0.25; y < h; y += 0.42) mesh(new THREE.TorusGeometry(0.066, 0.012, 6, 12), wood, -2.9, y + (i % 2) * 0.09, z).rotation.x = Math.PI / 2; for (const y of [0.5, 1.45]) box(0.2, 0.09, 0.05, dark, -2.85, y, z).rotation.x = 0.6; }
-for (const y of [0.5, 1.45]) cyl(0.045, 0.045, 4.1, bamboo, -2.82, y, -0.1).rotation.x = Math.PI / 2;
+  // Modular wooden plank fence along the garden edge + real garden tree, ferns & mushrooms.
+  addProp(FENCE_MODEL, -2.9, 0.95, 1.0, 0);
+  addProp(FENCE_LONG_MODEL, -2.9, -1.36, 1.0, 0);
   addTree(-4, -0.8, 7.8, 0.8);
+  addProp(FERN_MODEL, -3.75, 0.75, 0.6, 0.4);
+  addProp(FERN2_MODEL, -3.45, -1.75, 0.8, 1.3);
+  addProp(MUSHROOM_MODEL, -4.55, -0.15, 1.2, 0.7);
+  addProp(MUSHROOM_MODEL, -4.3, 0.1, 0.85, 2.1);
 }
 function clothes() {
-for (const x of [3.6, 6]) cyl(0.05, 0.05, 2.2, wood, x, 1.1, -14);
-box(2.4, 0.02, 0.02, dark, 4.8, 2.1, -14);
-[0xdddddd, 0x1f2a55, 0x6a2330, 0x999999].forEach((c, i) => box(0.4, 0.95, 0.04, mat(c), 4 + i * 0.5, 1.6, -14));
+  // Old metal clothes line with hanging rags (normalized 1.9 m tall), rotated to run along X.
+  addProp(CLOTHES_MODEL, 4.8, -14, 1.0, Math.PI / 2);
+  addProp(FERN2_MODEL, 3.05, -12.85, 0.55, 0.5);
+  addProp(FERN_MODEL, 6.35, -12.65, 0.45, 1.7);
 }
+// Spread yard fences, trees, ferns, mushrooms, extra clothes lines & parked mopeds across the whole
+// village so the areas between houses don't look empty. Purely visual (no colliders), deterministic per
+// level (hash-based, does not touch the shared layout RNG).
+function decorateWorld(data: any) {
+  const cs = data.cellSize || 10.5;
+  const inLevel = (x: number, z: number) => Math.abs(x) < data.bounds.x - 1.2 && z < 5.2 && z > data.bounds.z + 1.5;
+  for (const h of data.houses) {
+    const rot = h.rot, co = Math.cos(rot), si = Math.sin(rot);
+    const W = (lx: number, lz: number): [number, number] => [h.hx + co * lx + si * lz, h.hz - si * lx + co * lz];
+    const r1 = treeHash(h.hx + 3.1, h.hz - 1.7), r2 = treeHash(h.hx - 5.3, h.hz + 2.9);
+    const r3 = treeHash(h.hx + 7.7, h.hz + 4.1), r4 = treeHash(h.hx * 0.7 + 1.1, h.hz * 1.3 - 3.3);
+    const extra = h.kind === 'shed' ? 0.85 : 0; // the blue shed is wider than the other houses
+    const side = r1 < 0.5 ? 1 : -1;
+    // yard tree in the alley beside the house: small variants + clearance check so canopies never clip roofs
+    if (r4 < 0.85) {
+      const use2 = !!TREE2_MODEL && treeHash(h.hx + r3 * 5.1, h.hz - r3 * 3.3) < 0.38;
+      const model = use2 ? TREE2_MODEL : TREE_MODEL;
+      const th = use2 ? 3.5 + r2 * 0.4 : 4.0 + r2 * 0.5;
+      const baseX = side * (cs * 0.5 + extra);
+      const cands: [number, number][] = [[baseX, -2.0 - r2 * 0.9], [baseX, 1.4 + r2 * 0.7], [baseX + side * 0.3, -2.6 - r2 * 0.5], [baseX - side * 0.3, -1.6 - r2 * 0.6]];
+      for (const c of cands) {
+        const tp = W(c[0], c[1]);
+        if (!inLevel(tp[0], tp[1])) continue;
+        if (!addTreeLike(model, tp[0], tp[1], th, r1 * 6.3 + rot)) continue;
+        addProp(r2 < 0.5 ? FERN_MODEL : FERN2_MODEL, tp[0] + 0.8 * (r3 - 0.3), tp[1] + 0.6, 0.5 + r2 * 0.45, r3 * 9);
+        addProp(r2 < 0.5 ? FERN2_MODEL : FERN_MODEL, tp[0] - 0.65, tp[1] - 0.5, 0.45 + r1 * 0.4, r4 * 12);
+        if (r3 > 0.42) addProp(MUSHROOM_MODEL, tp[0] - 0.55, tp[1] + 0.45, 0.9 + r1 * 0.5, r2 * 8);
+        if (r3 > 0.7) addProp(MUSHROOM_MODEL, tp[0] - 0.3, tp[1] + 0.65, 0.7, r1 * 3);
+        break;
+      }
+    }
+    // plank fence run along the opposite side of the house (models run along local Z, ~2.3 m long), clear of the roof edge
+    const fside = -side;
+    const fx = fside * (3.55 + r3 * 0.25 + extra), fz = -0.6 + (r1 - 0.5) * 1.1;
+    const fp = W(fx, fz);
+    if (inLevel(fp[0], fp[1])) {
+      addProp(FENCE_MODEL, fp[0], fp[1], 1.0, rot);
+      if (r2 < 0.55) { const p2 = W(fx, fz + 2.3); if (inLevel(p2[0], p2[1])) addProp(r4 < 0.5 && FENCE_LONG_MODEL ? FENCE_LONG_MODEL : FENCE_MODEL, p2[0], p2[1], 1.0, rot); }
+      if (r4 < 0.4) { const bp = W(-1.1 + r1 * 1.6, -3.55 - r2 * 0.35 - extra * 0.6); if (inLevel(bp[0], bp[1])) addProp(r2 < 0.4 && FENCE_LONG_MODEL ? FENCE_LONG_MODEL : FENCE_MODEL, bp[0], bp[1], 1.0, rot + Math.PI / 2); }
+    }
+    // occasional extra yard props: old clothes line or another parked moped
+    if (r1 > 0.74 && r3 > 0.32) {
+      const cp = W(side * (4.35 + r2 * 0.25 + extra), 0.55 + (r4 - 0.5) * 0.6);
+      if (inLevel(cp[0], cp[1])) addProp(CLOTHES_MODEL, cp[0], cp[1], 1.0, rot);
+      addProp(FERN2_MODEL, cp[0] + 1.1, cp[1] - 1.3, 0.5, r4 * 7);
+    } else if (r1 < 0.14 && r4 < 0.8) {
+      const sp = W(fside * (3.55 + r2 * 0.15 + extra), 2.0 + r3 * 0.5);
+      if (inLevel(sp[0], sp[1])) addProp(SCOOTER_MODEL, sp[0], sp[1], 1.0, rot + Math.PI / 2);
+    }
+  }
+  // Alley dressing: ferns & mushrooms along the narrow lanes between house rows/columns.
+  data.cells.forEach((cell: number[], ci: number) => {
+    const cx = cell[0], cz = cell[1];
+    const r = treeHash(cx * 0.37 + 2.3, cz * 0.71 - 4.9);
+    // lane between this column and the next one (x = cx + cs/2)
+    let px = cx + cs * 0.5 + (r - 0.5) * 0.5, pz = cz + (r * 4 - 2) * 1.25 + 0.9;
+    if (inLevel(px, pz)) {
+      addProp(r < 0.5 ? FERN_MODEL : FERN2_MODEL, px, pz, 0.45 + r * 0.35, r * 17);
+      if (r > 0.45) addProp(MUSHROOM_MODEL, px + 0.25, pz - 0.45, 0.85, r * 9);
+    }
+    // lane behind the row (z = cz - cs/2)
+    const r2 = treeHash(cx * 0.53 - 4.1, cz * 0.29 + 7.7);
+    px = cx + (r2 - 0.5) * 4.4; pz = cz - cs * 0.5 + (r2 - 0.5) * 0.7;
+    if (inLevel(px, pz)) {
+      addProp(r2 < 0.4 ? FERN_MODEL : FERN2_MODEL, px, pz, 0.4 + r2 * 0.4, r2 * 13);
+      if (r2 > 0.55) addProp(MUSHROOM_MODEL, px - 0.3, pz + 0.2, 0.8, r2 * 5);
+    }
+    // lane in front of the first row (between the landmarks and the grid)
+    if (Math.floor(ci / data.cols) === 0) {
+      const r3 = treeHash(cx * 0.91 + 8.3, cz * 0.43 - 2.7);
+      if (r3 < 0.62) {
+        px = cx + (r3 - 0.5) * 5.2; pz = cz + cs * 0.5 + (r3 - 0.5) * 0.6;
+        if (inLevel(px, pz)) {
+          addProp(r3 < 0.3 ? FERN_MODEL : FERN2_MODEL, px, pz, 0.42 + r3 * 0.35, r3 * 19);
+          if (r3 > 0.4) addProp(MUSHROOM_MODEL, px + 0.3, pz - 0.2, 0.8, r3 * 6);
+        }
+      }
+    }
+  });
+}
+
 function place(fn: () => void, ox: number, oz: number) {
   const g = new THREE.Group(); g.position.set(ox, 0, oz); world.add(g); root = g; OX = ox; OZ = oz; fn(); root = world; OX = OZ = 0;
 }
-const moon = new THREE.Mesh(new THREE.SphereGeometry(1.5, 32, 24), new THREE.MeshBasicMaterial({ fog: false, map: tex('moon') })); scene.add(moon);
+const moon = new THREE.Mesh(new THREE.SphereGeometry(1.5, 32, 24), new THREE.MeshBasicMaterial({ fog: false, map: tex('moon'), color: 0xffa184 }));
+moon.scale.setScalar(1.4); scene.add(moon);
+const moonHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloBloodTex, color: 0xff8a5c, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+moonHalo.scale.set(18, 18, 1); scene.add(moonHalo);
 
 // ---- real 3D characters: optimized, rigged & animated GLBs from assets/models (see tools/build_models.py) ----
 declare const BABI_GLB: any;
 let PIG_MODEL: any = null, VILLAGER_MODEL: any = null, HOUSE_MODEL: any = null, TREE_MODEL: any = null;
+let CABIN_MODEL: any = null, SHED_MODEL: any = null, SCOOTER_MODEL: any = null, CLOTHES_MODEL: any = null;
+let FENCE_MODEL: any = null, FENCE_LONG_MODEL: any = null, TREE2_MODEL: any = null, FERN_MODEL: any = null, FERN2_MODEL: any = null, MUSHROOM_MODEL: any = null;
+let WALL_MODEL: any = null, WALL_PILLAR_MODEL: any = null;
 const PIG_SCALE = 1.3, VILLAGER_SCALE = 1.8, HOUSE_SCALE = 6.5;
+const CABIN_SCALE = 1.1, SHED_SCALE = 1.1, WALL_SCALE = 0.85;
 // house.glb lower body (walls + veranda) center inside the model bbox: x +0.076, glTF z -0.0175.
 const HOUSE_OFF_X = -0.076 * HOUSE_SCALE, HOUSE_OFF_Z = 0.0175 * HOUSE_SCALE;
 type CharRig = { root: any; inst: any; play: (name: string, fade?: number, timeScale?: number) => void; update: (dt: number) => void };
@@ -149,7 +387,7 @@ function guard(path: number[][], shirt: number): Guard {
   const spot = new THREE.SpotLight(0xffe2a0, 2, 10, 0.5, 0.5); spot.position.set(0.33, 0.86, -0.2); spot.target.position.set(0.33, 0, -4); if (guards.length < 3) g.add(spot, spot.target);
   const cone = new THREE.Mesh(new THREE.CircleGeometry(DIFF[save.diff].range, 24, Math.PI / 2 - 0.55, 1.1), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.12, depthWrite: false }));
   cone.rotation.x = -Math.PI / 2; cone.position.y = 0.03; g.add(cone);
-  return { g, rig, cone, path, i: 1, wait: 3, anim: 'Idle' };
+  return { g, rig, cone, path, i: 1, wait: 3, anim: 'Idle', alert: 0 };
 }
 let guards: Guard[] = [];
 type Level = { quota: number; guards: number; cols: number; rows: number; par: number; name: string };
@@ -163,20 +401,94 @@ let level = 0, peak = 0, bounds = { x: 21, z: -52 };
 
 function build(index: number, npcs = true) {
   const data = BABI_WORLD.generate(index);
+  worldData = data;
   world.traverse((o: any) => { if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) o.geometry.dispose(); }); world.clear();
-  solids.length = houses.length = 0; guards = []; root = world;
+  solids.length = houses.length = 0; guards = []; root = world; flickerLights.length = 0; batchRecs.length = 0;
   bounds = { x: data.bounds.x, z: data.bounds.z };
   for (const f of data.features) {
     if (f.t === 'porchHouse') place(porchHouse, f.ox, f.oz);
     else if (f.t === 'shedHouse') place(shedHouse, f.ox, f.oz);
     else if (f.t === 'garden') place(garden, f.ox, f.oz);
     else if (f.t === 'clothes') place(clothes, f.ox, f.oz);
-    else if (f.t === 'house') place(() => house(f.x, f.z, f.rot, f.mat === 'cream' ? creamM : wallM), f.ox, f.oz);
-    else if (f.t === 'leaves') place(() => addTree(0, 0, 4.8 + f.len * 1.1, f.ox * 0.31 + f.oz * 0.17), f.ox, f.oz);
+    else if (f.t === 'house') place(() => house(f.x, f.z, f.rot, f.mat === 'cream' ? creamM : wallM, f.kind || 'house'), f.ox, f.oz);
+    else if (f.t === 'leaves') {
+      // house-side tree: try a few nearby spots so its canopy never clips into a house roof
+      const use2 = !!TREE2_MODEL && treeHash(f.ox * 0.7 + 1.3, f.oz * 1.1 - 2.7) < 0.38;
+      const model = use2 ? TREE2_MODEL : TREE_MODEL;
+      const th = use2 ? 3.8 + f.len * 0.4 : 4.3 + f.len * 0.55;
+      const offs = [[0, 0], [1.6, 0], [-1.6, 0], [0, 1.6], [0, -1.6], [1.6, 1.6], [-1.6, -1.6]];
+      let placed = false;
+      for (const o of offs) { if (addTreeLike(model, f.ox + o[0], f.oz + o[1], th, f.ox * 0.31 + f.oz * 0.17)) { placed = true; break; } }
+      const h1 = treeHash(f.ox * 0.9 + 5.3, f.oz * 1.1 - 2.1);
+      addProp(h1 < 0.5 ? FERN_MODEL : FERN2_MODEL, f.ox + 0.9 + h1 * 1.2, f.oz + 0.7 - h1, 0.5 + h1 * 0.5, h1 * 11);
+      if (h1 > 0.55) addProp(MUSHROOM_MODEL, f.ox - 0.85, f.oz + 0.85, 0.9 + h1, h1 * 7);
+      if (!placed) addProp(FERN_MODEL, f.ox - 1.0, f.oz - 0.6, 0.55, h1 * 5);
+    }
   }
-  // Boundary trees use the real tree GLB (height varies deterministically with b.len).
-  for (const b of data.boundary) addTree(b.x, b.z, 5.8 + (b.len - 2.5) * 2.2, b.x * 0.37 + b.z * 0.91);
-  for (const g of data.grass) mesh(new THREE.ConeGeometry(0.03, 0.25, 4), leaf, g.x, 0.1, g.z).rotation.z = g.r;
+  // Concrete compound walls (perimeter + backyard walls); colliders come from the shared layout.
+  for (const w of data.walls || []) addProp(w.pillar ? WALL_PILLAR_MODEL : WALL_MODEL, w.x, w.z, WALL_SCALE, w.rot || 0);
+  // Boundary trees use the real tree GLBs (height varies deterministically with b.len), with scattered ferns.
+  for (const b of data.boundary) {
+    addTreeMix(b.x, b.z, 5.8 + (b.len - 2.5) * 2.2, b.x * 0.37 + b.z * 0.91);
+    const hb = treeHash(b.x * 0.7 + 3.1, b.z * 1.3 - 1.7);
+    if (hb < 0.45) addProp(hb < 0.24 ? FERN_MODEL : FERN2_MODEL, b.x + (hb < 0.12 ? 1.3 : -1.2), b.z + 0.8, 0.5 + hb * 0.7, hb * 20);
+    if (hb > 0.3 && hb < 0.4) addProp(MUSHROOM_MODEL, b.x + 0.8, b.z - 0.6, 1.1, hb * 9);
+  }
+  decorateWorld(data);
+  flushBatches();
+  // Grass tufts: real grass sprite (assets/textures/grass_tuft.webp, built by tools/build_grass.py) on crossed
+  // alpha-tested cards, all in ONE InstancedMesh (4 tris/tuft, 1 draw call, no shadow pass -> mobile friendly).
+  const grassTex = loader.load('assets/textures/grass_tuft.webp');
+  grassTex.encoding = THREE.sRGBEncoding; grassTex.anisotropy = Math.min(4, R.capabilities.getMaxAnisotropy());
+  const gPos: number[] = [], gUv: number[] = [], gNrm: number[] = [], gIdx: number[] = [];
+  const addGrassQuad = (ang: number) => {
+    const c = Math.cos(ang), sn = Math.sin(ang), base = gPos.length / 3;
+    for (const corner of [[-0.5, 0, 0, 0], [0.5, 0, 1, 0], [0.5, 1, 1, 1], [-0.5, 1, 0, 1]]) {
+      gPos.push(corner[0] * c, corner[1], corner[0] * sn); gUv.push(corner[2], corner[3]);
+      gNrm.push(0, 1, 0); // up-facing normals so the cards catch the same night light as the ground
+    }
+    gIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+  addGrassQuad(0); addGrassQuad(Math.PI / 2);
+  const grassGeo = new THREE.BufferGeometry();
+  grassGeo.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+  grassGeo.setAttribute('uv', new THREE.Float32BufferAttribute(gUv, 2));
+  grassGeo.setAttribute('normal', new THREE.Float32BufferAttribute(gNrm, 3));
+  grassGeo.setIndex(gIdx);
+  // no shadow receiving + a hint of green emissive: cards inside building shadows stay lush instead of going pitch black
+  const grassMat = new THREE.MeshLambertMaterial({ map: grassTex, alphaTest: 0.42, side: THREE.DoubleSide, emissive: 0x111c0d, emissiveMap: grassTex, emissiveIntensity: 0.55 });
+  // keep tufts out of building footprints & wall lines (no cards poking through floors/walls)
+  const grassPts = data.grass.filter((g: any) => !data.solids.some((sd: any) => Math.abs(g.x - sd.x) < sd.w / 2 + 0.12 && Math.abs(g.z - sd.z) < sd.d / 2 + 0.12));
+  const grassIm = new THREE.InstancedMesh(grassGeo, grassMat, grassPts.length), go = new THREE.Object3D(), gcol = new THREE.Color();
+  grassPts.forEach((g: any, i: number) => {
+    const gh = treeHash(g.x * 1.7 + 0.3, g.z * 2.3 - 1.1), gh2 = treeHash(g.z * 1.3 - 0.7, g.x * 0.9 + 2.1);
+    const gw = 0.54 + gh * 0.62, ghh = gw * (0.72 + gh2 * 0.48);
+    go.position.set(g.x, -0.01, g.z); go.rotation.set(0, gh2 * 6.283, 0); go.scale.set(gw, ghh, gw); go.updateMatrix(); grassIm.setMatrixAt(i, go.matrix);
+    grassIm.setColorAt(i, gcol.setHSL(0.25 + gh2 * 0.05, 0.12 + gh * 0.16, 0.74 + gh * 0.26));
+  });
+  grassIm.instanceMatrix.needsUpdate = true; if (grassIm.instanceColor) grassIm.instanceColor.needsUpdate = true;
+  grassIm.receiveShadow = false; grassIm.frustumCulled = false; world.add(grassIm);
+  // Ground mist + ghostly fireflies (cheap sprites / one Points draw call)
+  mistSprites = [];
+  const mb = data.bounds;
+  for (let i = 0; i < 18; i++) {
+    const h1 = treeHash(i * 3.7 + 1.1, 7.3), h2 = treeHash(i * 1.9 - 4.2, 2.7), h3 = treeHash(i * 5.1 + 2.2, 9.1);
+    const x = (h1 * 2 - 1) * (mb.x - 1.5), z = mb.z + 2.5 + h2 * (3.5 - (mb.z + 2.5));
+    const sm = new THREE.SpriteMaterial({ map: mistTex, color: 0x8ea2b8, transparent: true, opacity: 0.05 + h3 * 0.045, depthWrite: false, fog: false });
+    const sp = new THREE.Sprite(sm), sc = 11 + h2 * 7;
+    sp.scale.set(sc, sc * 0.42, 1); sp.position.set(x, 0.55 + h3 * 0.5, z);
+    sp.userData = { bx: x, bz: z, ph: h3 * 6.28, amp: 1.8 + h1 * 1.5 };
+    world.add(sp); mistSprites.push(sp);
+  }
+  const ffN = 46; fireflyBase = new Float32Array(ffN * 3); fireflyPhase = new Float32Array(ffN);
+  for (let i = 0; i < ffN; i++) {
+    const h1 = treeHash(i * 2.71 + 4.4, 1.9), h2 = treeHash(i * 4.13 - 1.2, 6.1), h3 = treeHash(i * 1.37 + 9.9, 3.3);
+    fireflyBase[i * 3] = (h1 * 2 - 1) * (mb.x - 2); fireflyBase[i * 3 + 1] = 0.45 + h3 * 1.8; fireflyBase[i * 3 + 2] = mb.z + 2.5 + h2 * (3.5 - (mb.z + 2.5));
+    fireflyPhase[i] = h3 * 6.28 + i;
+  }
+  const ffGeo = new THREE.BufferGeometry(); ffGeo.setAttribute('position', new THREE.BufferAttribute(fireflyBase.slice(), 3));
+  fireflyPoints = new THREE.Points(ffGeo, new THREE.PointsMaterial({ map: dotTex, color: 0xd8ff9c, size: 0.42, transparent: true, opacity: 0.72, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, fog: false }));
+  fireflyPoints.frustumCulled = false; world.add(fireflyPoints);
   for (const s of data.solids) solids.push({ x: s.x, z: s.z, w: s.w, d: s.d });
   for (const h of data.houses) {
     const mark = mesh(new THREE.TorusGeometry(0.55, 0.05, 8, 32), new THREE.MeshBasicMaterial({ color: 0xffd04a }), h.x, h.markY, h.z);
@@ -186,7 +498,7 @@ function build(index: number, npcs = true) {
   const shirts = [0xd8d8d8, 0x46607a, 0x7a4a46, 0x4f6b45];
   guards.push(guard([[2.2, -8.5], [-2.2, -8.5]], shirts[0]));
   for (let i = 1; i < data.guards; i++) {
-    const [x, z] = data.cells[(i - 1) % data.cells.length], pts = [[x - 7, z + 7], [x + 7, z + 7], [x + 7, z - 7], [x - 7, z - 7]], s = i % 4;
+    const [x, z] = data.cells[(i - 1) % data.cells.length], gs = (data.cellSize || 10.5) * 0.45, pts = [[x - gs, z + gs], [x + gs, z + gs], [x + gs, z - gs], [x - gs, z - gs]], s = i % 4;
     guards.push(guard([...pts.slice(s), ...pts.slice(0, s)], shirts[i % 4]));
   }
 }
@@ -253,10 +565,11 @@ function start(i: number, run_ = true) {
   mode = 'single'; mp = null; mpFocus = null; mpClearUI();
   scene.fog.near = 20; scene.fog.far = 55;
   level = i; build(i); time = got = alarm = prog = peak = 0; spotted = false; pig.position.set(0, 0, 0); pig.rotation.y = 0; camYaw = 0; camPitch = 0.25; drags.clear();
+  ritualMem = 0; ritualMarker.visible = false;
   if (pigRig) pigRig.play('Idle', 0);
-  if (run_) { state = 'play'; $('menu').hidden = true; document.body.classList.remove('inmenu'); sounds.crickets.play().catch(() => {}); }
+  if (run_) { state = 'play'; $('menu').hidden = true; document.body.classList.remove('inmenu'); ambience(); }
 }
-function pause() { if (state === 'play') { state = 'pause'; sounds.crickets.pause(); show('Jeda', LEVELS[level].name, 'Lanjutkan'); } }
+function pause() { if (state === 'play') { state = 'pause'; stopAmbience(); show('Jeda', LEVELS[level].name, 'Lanjutkan'); } }
 function finish() {
   state = 'end'; const id = `${save.diff}-${level}`, old = save.best[id];
   const stars = 1 + (peak < 0.5 ? 1 : 0) + (time <= LEVELS[level].par ? 1 : 0);
@@ -299,6 +612,12 @@ function radar() {
       }
     }
     if (local) dot(local.x, local.z, local.role === 'babi' ? '#f2a6aa' : local.role === 'penjaga' ? '#ffd04a' : '#ffffff', 6);
+    // ngepet ritual: hunters see a pulsing red marker on the house being robbed
+    if (isHunterLocal && M.prog > 0 && M.stealHouse >= 0 && houses[M.stealHouse] && !houses[M.stealHouse].done) {
+      const hh = houses[M.stealHouse], px = 70 + hh.x * k, py = 135 + (hh.z - 6) * k, ph = (performance.now() % 600) / 600;
+      c.strokeStyle = `rgba(255,70,50,${0.9 - ph * 0.6})`; c.lineWidth = 2.5; c.beginPath(); c.arc(px, py, 3 + ph * 9, 0, Math.PI * 2); c.stroke();
+      dot(hh.x, hh.z, '#ff3b30', 6);
+    }
     // mystic trace / salt trap ping (blurred red ghost)
     if (M.ping) {
       const px = 70 + M.ping.x * k, py = 135 + (M.ping.z - 6) * k, ph = (performance.now() % 700) / 700;
@@ -317,7 +636,7 @@ function radar() {
   }
 }
 $('pause').onclick = () => { if (state === 'mp' || state === 'mpwait') leaveMP(); else pause(); };
-$('go').onclick = () => { if (state === 'pause') { state = 'play'; $('menu').hidden = true; document.body.classList.remove('inmenu'); } else start(level); play(sounds.oink); sounds.crickets.play().catch(() => {}); ($('go') as HTMLButtonElement).blur(); };
+$('go').onclick = () => { if (state === 'pause') { state = 'play'; $('menu').hidden = true; document.body.classList.remove('inmenu'); ambience(); } else start(level); play(sounds.oink); ($('go') as HTMLButtonElement).blur(); };
 
 const hit = (x: number, z: number, r: number) => solids.some(b => Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r);
 function sees(q: Guard): boolean {
@@ -339,7 +658,7 @@ type MPSession = {
   ws: WebSocket; myId: string; role: string; slot: number; code: string; level: number; quota: number; duration: number;
   round: number; score: { babi: number; hunter: number };
   players: MPPlayer[]; local: MPPlayer | null; cdUntil: number; cdShown: number;
-  sendAcc: number; time: number; alarm: number; got: number; prog: number; stolen: boolean[];
+  sendAcc: number; time: number; alarm: number; got: number; prog: number; stealHouse: number; stolen: boolean[];
   seen: boolean; heard: boolean; sight: number[]; hear: number[]; over: boolean;
   flame: number; oil: number; oilActive: number[]; gust: boolean; gustLeft: number; frenzy: boolean; trace: number;
   traps: [number, number][]; ping: { x: number; z: number } | null;
@@ -356,6 +675,7 @@ const mpLabelList: any[] = [];
 const fmtTime = (t: number) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 const roleBadge = document.createElement('div'); roleBadge.id = 'rolebadge'; document.body.appendChild(roleBadge);
+const ritualHudEl = document.createElement('div'); ritualHudEl.id = 'ritualhud'; document.body.appendChild(ritualHudEl);
 const cdEl = document.createElement('div'); cdEl.id = 'cd'; cdEl.innerHTML = '<div id="cdnum"></div><div id="cdrole"></div>'; document.body.appendChild(cdEl);
 const candleHudEl = document.createElement('div'); candleHudEl.id = 'candlehud'; document.body.appendChild(candleHudEl);
 
@@ -368,6 +688,19 @@ let mpTrapSig = '';
 let mpPingMesh: any = null;
 const pigCloak = new THREE.Mesh(new THREE.SphereGeometry(0.55, 16, 12), new THREE.MeshBasicMaterial({ color: 0x05060c, transparent: true, opacity: 0.62, depthWrite: false }));
 pigCloak.position.set(0, 0.45, 0); pigCloak.scale.set(1.05, 0.85, 1.2); pigCloak.visible = false; pig.add(pigCloak);
+
+// Ngepet ritual indicator at the house being robbed (shown to MP hunters; also used in single-player when guards notice)
+const ritualMarker = new THREE.Group();
+const ritualRingMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.82, depthWrite: false, side: THREE.DoubleSide });
+const ritualRing = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.05, 36), ritualRingMat); ritualRing.rotation.x = -Math.PI / 2; ritualRing.position.y = 0.08;
+const ritualHaloMat = new THREE.MeshBasicMaterial({ color: 0xff2a1a, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+const ritualHalo = new THREE.Mesh(new THREE.CircleGeometry(1.6, 32), ritualHaloMat); ritualHalo.rotation.x = -Math.PI / 2; ritualHalo.position.y = 0.05;
+const ritualBeamMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+const ritualBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 1.0, 6.5, 20, 1, true), ritualBeamMat); ritualBeam.position.y = 3.25;
+const ritualCoreMat = new THREE.MeshBasicMaterial({ color: 0xff9a80, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+const ritualCore = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.16, 6.5, 10, 1, true), ritualCoreMat); ritualCore.position.y = 3.25;
+ritualMarker.add(ritualRing, ritualHalo, ritualBeam, ritualCore); ritualMarker.visible = false; scene.add(ritualMarker);
+let ritualMem = 0, ritualLastX = 0, ritualLastZ = 0;
 
 function disposeObj(o: any) {
   if (!o) return;
@@ -542,6 +875,7 @@ function mpClearUI() {
   const db = document.getElementById('dash'); if (db) db.classList.remove('cool');
   candleHudEl.textContent = ''; candleHudEl.className = '';
   pigCloak.visible = false; pig.visible = true;
+  ritualHudEl.classList.remove('show'); document.body.classList.remove('ritual'); ritualMarker.visible = false;
   clearMPProps();
   clearMPLabels();
 }
@@ -549,7 +883,7 @@ function mpReset() {
   clearInterval(mpBreakTimer); mpBreakTimer = 0;
   clearMPLabels(); mp = null; mpFocus = null; mode = 'single'; state = 'menu';
   scene.fog.near = 20; scene.fog.far = 55;
-  mpClearUI(); sounds.crickets.pause();
+  mpClearUI(); stopAmbience();
   for (const k in keys) keys[k] = false; run = act = false; joy.x = joy.y = 0; knob.style.transform = '';
 }
 
@@ -670,7 +1004,7 @@ function startMultiplayer(msg: any) {
     quota: msg.quota, duration: msg.duration, round: msg.round || 1,
     score: { babi: (msg.score && msg.score.babi) || 0, hunter: (msg.score && msg.score.hunter) || 0 },
     players: [], local: null, cdUntil: performance.now() + (msg.countdown || 3000), cdShown: -1,
-    sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false,
+    sendAcc: 0, time: 0, alarm: 0, got: 0, prog: 0, stealHouse: -1, stolen: houses.map(() => false), seen: false, heard: false, sight: [0, 0, 0, 0], hear: [0, 0, 0, 0], over: false,
     flame: 100, oil: 1, oilActive: MPW.oilSpots.map(() => 1), gust: false, gustLeft: 0, frenzy: false, trace: 0,
     traps: [], ping: null, dashUntil: 0, dashReadyAt: 0, dashSend: false, trapReadyAt: 0, actPrev: false, trapFlashUntil: 0
   };
@@ -708,12 +1042,12 @@ function startMultiplayer(msg: any) {
   run = act = false; joy.x = joy.y = 0; knob.style.transform = '';
   for (const k in keys) keys[k] = false;
   state = 'mpwait';
-  sounds.crickets.play().catch(() => {});
+  ambience();
 }
 function applyMPSnapshot(m: any) {
   const M = mp; if (!M || M.over) return;
-  const prevSeen = M.seen, prevGot = M.got, prevSelf = !!M.sight[M.slot], prevGust = M.gust, prevFrenzy = M.frenzy;
-  M.time = m.tm || 0; M.alarm = m.al || 0; M.got = m.got || 0; M.prog = m.pr || 0;
+  const prevSeen = M.seen, prevGot = M.got, prevSelf = !!M.sight[M.slot], prevGust = M.gust, prevFrenzy = M.frenzy, prevProg = M.prog;
+  M.time = m.tm || 0; M.alarm = m.al || 0; M.got = m.got || 0; M.prog = m.pr || 0; M.stealHouse = typeof m.nh === 'number' ? m.nh : -1;
   M.sight = Array.isArray(m.si) ? m.si : [0, 0, 0, 0]; M.hear = Array.isArray(m.he) ? m.he : [0, 0, 0, 0];
   M.seen = M.sight.some((v: number) => !!v); M.heard = M.hear.some((v: number) => !!v);
   const selfSeen = !!M.sight[M.slot];
@@ -743,13 +1077,15 @@ function applyMPSnapshot(m: any) {
   syncMPProps(M);
   if (M.gust && !prevGust) play(sounds.alert);
   if (M.frenzy && !prevFrenzy) play(sounds.oink);
+  if (M.role === 'hunter' && M.prog > 0 && prevProg <= 0) play(sounds.alert);
   if (M.role === 'babi' ? (M.seen && !prevSeen) : (selfSeen && !prevSelf)) play(sounds.alert);
   if (M.got > prevGot) play(sounds.coin);
 }
 function handleMPOver(m: any) {
   const M = mp; if (!M || M.over) return;
-  M.over = true; state = 'end'; sounds.crickets.pause(); play(sounds.oink);
+  M.over = true; state = 'end'; stopAmbience(); play(sounds.oink);
   cdEl.style.display = 'none'; $('hint').textContent = '';
+  ritualHudEl.classList.remove('show'); document.body.classList.remove('ritual'); ritualMarker.visible = false;
   if (m.score) M.score = { babi: m.score.babi || 0, hunter: m.score.hunter || 0 };
   if (m.round) M.round = m.round;
   $('series').textContent = `Ronde ${M.round} · 🐷🕯️ ${M.score.babi} - ${M.score.hunter} 🔦`;
@@ -870,6 +1206,15 @@ function updateMP(dt: number) {
     pig.visible = true;
     pigCloak.visible = M.players.some(p => p.isPig && p.hidden);
   }
+  // Ngepet ritual indicator for Hunters: pulsing crimson beacon + HUD badge at the house being robbed
+  const ritualOn = M.role === 'hunter' && M.prog > 0 && M.stealHouse >= 0 && !!houses[M.stealHouse] && !houses[M.stealHouse].done;
+  if (ritualOn) {
+    const hh = houses[M.stealHouse]; ritualMarker.visible = true; ritualMarker.position.set(hh.x, 0, hh.z);
+    ritualHudEl.textContent = `🩸 RITUAL NGEPET! ${Math.round(M.prog * 100)}% · cari sumbernya!`;
+    ritualHudEl.classList.add('show'); document.body.classList.add('ritual');
+  } else {
+    ritualMarker.visible = false; ritualHudEl.classList.remove('show'); document.body.classList.remove('ritual');
+  }
 
   M.sendAcc += dt;
   if (M.sendAcc >= 0.05) {
@@ -958,6 +1303,11 @@ function update(dt: number) {
     const pigAnim = stealing ? 'Act' : moving ? (running ? 'Run' : 'Walk') : 'Idle';
     pigRig.play(pigAnim, 0.16, pigAnim === 'Walk' ? 1.05 : 1);
   }
+  // Single-player "bot awareness": while Ngepet is in progress, guards sense the ritual house and walk over to investigate.
+  // The red ritual beacon at the house (same indicator style as MP hunters see) shows where the guards are heading.
+  const ritualActive = !!(near && prog > 0.12);
+  if (ritualActive) { ritualMem = 2.6; ritualLastX = near.x; ritualLastZ = near.z; } else ritualMem = Math.max(0, ritualMem - dt);
+  if (near && prog > 0.02) { ritualMarker.visible = true; ritualMarker.position.set(near.x, 0, near.z); } else ritualMarker.visible = false;
   if (near && prog >= 1) { near.done = true; near.mark.visible = false; got++; prog = 0; play(sounds.coin); }
 
   let seen = false, heard = false;
@@ -965,20 +1315,28 @@ function update(dt: number) {
     const g = q.g.position, [tx, tz] = q.path[q.i], dx = tx - g.x, dz = tz - g.z, d = Math.hypot(dx, dz), s = sees(q);
     const noise = moving && running && Math.hypot(pig.position.x - g.x, pig.position.z - g.z) < 6;
     seen = seen || s; heard = heard || noise;
-    let step = false;
-    if (s || noise) q.g.rotation.y = Math.atan2(g.x - pig.position.x, g.z - pig.position.z);
+    if (ritualMem > 0) q.alert = Math.min(1, q.alert + dt * 2.4); else q.alert = Math.max(0, q.alert - dt * 0.8);
+    let step = false, investigate = false;
+    if (s || noise) { q.g.rotation.y = Math.atan2(g.x - pig.position.x, g.z - pig.position.z); q.alert = 1; }
+    else if (ritualMem > 0 && q.alert > 0.3) {
+      const rdx = ritualLastX - g.x, rdz = ritualLastZ - g.z, rd = Math.hypot(rdx, rdz);
+      q.g.rotation.y = Math.atan2(-rdx, -rdz);
+      investigate = true;
+      if (rd > 3.4) { const sp = DIFF[save.diff].speed * 1.25 * dt; g.x += rdx / rd * sp; g.z += rdz / rd * sp; step = true; }
+    }
     else if (q.wait > 0) q.wait -= dt;
     else if (d < 0.15) { q.i = (q.i + 1) % q.path.length; q.wait = 1.5; }
     else { q.g.rotation.y = Math.atan2(-dx, -dz); g.x += dx / d * DIFF[save.diff].speed * dt; g.z += dz / d * DIFF[save.diff].speed * dt; step = true; }
     q.rig.play(step ? 'Walk' : 'Idle', 0.2, step ? 1.1 : 1);
-    q.cone.material.color.set(s ? 0xff3b30 : 0xffe08a);
+    q.cone.material.color.set(s ? 0xff3b30 : investigate ? 0xffa14a : 0xffe08a);
   }
   if (seen && !spotted) play(sounds.alert);
   spotted = seen;
   alarm = Math.max(0, Math.min(1, alarm + (seen ? DIFF[save.diff].rate : heard ? 0.35 : -0.3) * dt));
   peak = Math.max(peak, alarm);
   $('alarm').style.width = alarm * 100 + '%';
-  $('hint').textContent = prog ? `Ngepet… ${Math.floor(prog * 100)}%` : near ? 'Tahan tombol Ngepet' : seen ? 'Kamu terlihat! Sembunyi!' : '';
+  const guardsAware = ritualMem > 0 && guards.some(q => q.alert > 0.3);
+  $('hint').textContent = prog ? `Ngepet… ${Math.floor(prog * 100)}%${guardsAware ? ' · Warga mendekat!' : ''}` : near ? 'Tahan tombol Ngepet' : seen ? 'Kamu terlihat! Sembunyi!' : '';
   if (alarm >= 1) { state = 'end'; play(sounds.oink); show('Ketahuan!', `Warga menangkapmu. Rumah dicuri: ${got} dari ${LEVELS[level].quota}.`, 'Coba lagi'); }
   else if (got >= LEVELS[level].quota) finish();
 }
@@ -1004,7 +1362,43 @@ function frame(now: number) {
   curDist = free < curDist ? free : curDist + (free - curDist) * 0.08;
   cam.position.set(tx + ox * curDist, Math.max(0.5, 1.3 + rise * curDist), tz + oz * curDist);
   cam.lookAt(look.set(tx, 1.3, tz));
-  moon.position.set(cam.position.x - 12, 12.5, cam.position.z - 40);
+  // ---- atmospheric layer: sky follows camera, twinkling stars, drifting mist, fireflies, light flicker, lightning ----
+  skyGroup.position.copy(cam.position);
+  if (skyStarMat) skyStarMat.opacity = 0.48 + 0.14 * Math.sin(now * 0.0009);
+  for (const sp of mistSprites) { const u = sp.userData; sp.position.x = u.bx + Math.sin(now * 0.00012 + u.ph) * u.amp; sp.position.z = u.bz + Math.cos(now * 0.00009 + u.ph) * u.amp * 0.8; }
+  if (fireflyPoints) {
+    const attr = fireflyPoints.geometry.attributes.position;
+    for (let i = 0; i < fireflyPhase.length; i++) {
+      const p = fireflyPhase[i];
+      attr.setXYZ(i, fireflyBase![i * 3] + Math.sin(now * 0.0007 + p) * 0.9, fireflyBase![i * 3 + 1] + Math.sin(now * 0.0011 + p * 1.7) * 0.35, fireflyBase![i * 3 + 2] + Math.cos(now * 0.0006 + p * 1.3) * 0.9);
+    }
+    attr.needsUpdate = true; fireflyPoints.material.opacity = 0.58 + 0.2 * Math.sin(now * 0.0013);
+  }
+  for (const l of flickerLights) { const u = l.userData; l.intensity = u.base * (0.82 + 0.11 * Math.sin(now * 0.004 + u.ph) + 0.06 * Math.sin(now * 0.011 + u.ph * 2.3)); }
+  if (now > nextFlash && (state === 'play' || state === 'mp')) { nextFlash = now + 8000 + Math.random() * 14000; flashUntil = now + 320; }
+  let flash = 0;
+  if (now < flashUntil) { const k = Math.max(0, (flashUntil - now) / 320); flash = (Math.sin(now * 0.09) > 0.15 ? 1 : 0.3) * k; }
+  sun.intensity = 0.55 + 0.03 * Math.sin(now * 0.0007) + flash * 1.25;
+  hemi.intensity = 0.44 + flash * 0.35;
+  if (flash > 0.02) { scene.fog.color.copy(flashColor).multiplyScalar(0.12 + flash * 0.35); scene.background.copy(scene.fog.color); }
+  else { scene.fog.color.setHex(FOG_COLOR); scene.background.setHex(0x05070f); }
+  // horror heartbeat (faster/louder with alarm; hunters also hear it while a ngepet ritual is underway)
+  const heartLvl = state === 'play' ? Math.max(alarm, prog > 0.12 ? 0.42 + prog * 0.25 : 0)
+    : (state === 'mp' && mp ? Math.max(mp.alarm, mp.role === 'hunter' && mp.prog > 0 ? 0.45 + mp.prog * 0.3 : 0) : 0);
+  if (heartLvl > 0.28) {
+    sounds.heart.volume = Math.min(0.8, (heartLvl - 0.2) * 1.05);
+    sounds.heart.playbackRate = 1 + Math.max(0, heartLvl - 0.55) * 0.6;
+    if (sounds.heart.paused) sounds.heart.play().catch(() => {});
+  } else if (!sounds.heart.paused) sounds.heart.pause();
+  if (state !== 'play' && state !== 'mp') ritualMarker.visible = false;
+  if (ritualMarker.visible) {
+    ritualRing.scale.setScalar(0.88 + 0.14 * Math.sin(now / 120));
+    ritualHalo.scale.setScalar(0.9 + 0.18 * Math.sin(now / 190));
+    ritualBeamMat.opacity = 0.12 + 0.07 * (0.5 + 0.5 * Math.sin(now / 170));
+    ritualCoreMat.opacity = 0.22 + 0.12 * (0.5 + 0.5 * Math.sin(now / 140));
+    ritualMarker.rotation.y = now * 0.0005;
+  }
+  moon.position.set(cam.position.x - 14, 15.5, cam.position.z - 44); moonHalo.position.copy(moon.position);
   houses.forEach(h => h.mark.scale.setScalar(1 + Math.sin(now / 250) * 0.08));
   if (mode === 'multi' && mp) {
     const M = mp;
@@ -1036,9 +1430,15 @@ level = Math.min(save.unlocked, LEVELS.length - 1);
 function bootModels() {
   state = 'menu';
   openScreen('sub', 'Babi Ngepet', 'Memuat model 3D…');
-  const sources = ['assets/models/pig.glb', 'assets/models/villager.glb', 'assets/models/house.glb', 'assets/models/tree.glb'];
+  const sources = ['assets/models/pig.glb', 'assets/models/villager.glb', 'assets/models/house.glb', 'assets/models/tree.glb',
+    'assets/models/cabin.glb', 'assets/models/shed.glb', 'assets/models/scooter.glb', 'assets/models/clothesline.glb',
+    'assets/models/fence.glb', 'assets/models/fence_long.glb', 'assets/models/tree2.glb', 'assets/models/fern.glb', 'assets/models/fern2.glb', 'assets/models/mushroom.glb',
+    'assets/models/wall.glb', 'assets/models/wall_pillar.glb'];
   Promise.all(sources.map((u: string) => BABI_GLB.load(u))).then((res: any[]) => {
     PIG_MODEL = res[0]; VILLAGER_MODEL = res[1]; HOUSE_MODEL = res[2]; TREE_MODEL = res[3];
+    CABIN_MODEL = res[4]; SHED_MODEL = res[5]; SCOOTER_MODEL = res[6]; CLOTHES_MODEL = res[7];
+    FENCE_MODEL = res[8]; FENCE_LONG_MODEL = res[9]; TREE2_MODEL = res[10]; FERN_MODEL = res[11]; FERN2_MODEL = res[12]; MUSHROOM_MODEL = res[13];
+    WALL_MODEL = res[14]; WALL_PILLAR_MODEL = res[15];
     pigRig = makeCharRig(PIG_MODEL, PIG_SCALE); pig.add(pigRig.root); pigRig.play('Idle', 0);
     start(level, false); home(); cam.position.set(0, 2.4, 4.3); last = performance.now();
     requestAnimationFrame(frame);

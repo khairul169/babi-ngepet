@@ -166,6 +166,7 @@ function startRound(room) {
   room.time = 0;
   room.alarm = 0;
   room.prog = 0;
+  room.stealHouse = -1;
   room.got = 0;
   room.sight = [0, 0, 0, 0];
   room.hear = [0, 0, 0, 0];
@@ -276,7 +277,7 @@ function sendSnapshot(room) {
     ]);
   }
   const msg = {
-    t: 'snap', tm: round2(room.time), al: round3(room.alarm), got: room.got, pr: round3(room.prog),
+    t: 'snap', tm: round2(room.time), al: round3(room.alarm), got: room.got, pr: round3(room.prog), nh: room.stealHouse >= 0 ? room.stealHouse : -1,
     st: room.stolen, si: room.sight, he: room.hear, p: ps,
     fl: round1(room.flame), ol: room.oil, of: room.oilSpots.map((s) => (s.active ? 1 : 0)),
     gu: room.gustUntil > t ? 1 : 0, gx: round1(Math.max(0, (room.gustUntil - t) / 1000)),
@@ -543,13 +544,15 @@ setInterval(() => {
     pig.hidden = !pig.moving && !pig.act && pig.still >= CLOAK_DELAY && !(pig.stunUntil > t);
 
     // ---- stealing (hold Ngepet while standing near an un-stolen house) ----
+    // room.stealHouse = index of the house currently being robbed (sent to hunters as ritual indicator nh)
     if (pig.act && !pig.moving && !(pig.stunUntil > t)) {
       const hi = room.layout.houses.findIndex((h, i) => !room.stolen[i] && Math.hypot(h.x - pig.x, h.z - pig.z) < NEAR_DIST);
+      room.stealHouse = hi;
       if (hi >= 0) {
         room.prog += dt / STEAL_SECONDS;
-        if (room.prog >= 1) { room.prog = 0; room.stolen[hi] = true; room.got++; }
+        if (room.prog >= 1) { room.prog = 0; room.stolen[hi] = true; room.got++; room.stealHouse = -1; }
       } else room.prog = 0;
-    } else room.prog = 0;
+    } else { room.prog = 0; room.stealHouse = -1; }
 
     // ---- salt trap triggers ----
     if (room.traps.length) {

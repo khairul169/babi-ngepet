@@ -1,24 +1,40 @@
-"""Build optimized, rigged and animated GLBs for Babi Ngepet.
+"""Build optimized GLBs for Babi Ngepet (characters, buildings, trees, props, foliage).
 
 Outputs (committed, mobile friendly):
-  assets/models/pig.glb       ~4.2k tris, 512px WebP textures, 17 joints, clips: Idle / Walk / Run / Act
-  assets/models/villager.glb  ~3.3k tris, 512px WebP textures, 23 joints, clips: Idle / Walk / Run
-  assets/models/house.glb     ~3.5k tris, 512px WebP textures, static village house mesh
-  assets/models/tree.glb      ~0.8k tris, 256px WebP RGBA cutout foliage, static tree (Tree 1)
+  assets/models/pig.glb           ~4.2k tris, 512px WebP, 17 joints, clips: Idle / Walk / Run / Act
+  assets/models/villager.glb      ~3.3k tris, 512px WebP, 23 joints, clips: Idle / Walk / Run
+  assets/models/house.glb         ~3.5k tris, 512px WebP, static plaster village house
+  assets/models/cabin.glb         ~4.2k tris, 7 materials, 256px WebP, wooden log cabin
+  assets/models/shed.glb          ~2.1k tris, 6 materials, 256px WebP, blue worn shed
+  assets/models/scooter.glb       ~3.7k tris, 512px WebP basecolor+normal, Suzuki PV 50 moped
+  assets/models/clothesline.glb   ~2.8k tris, 512px WebP, old clothes line (normalized 1.9 m tall)
+  assets/models/fence.glb         tall plank fence section (~2.30 x 1.62 m, 305 tris)
+  assets/models/fence_long.glb    long wood fence section (~2.27 x 1.25 m, 694 tris)
+  assets/models/wall.glb          concrete wall panel (~5.0 x 3.07 x 0.42 m, 20 tris)
+  assets/models/wall_pillar.glb   concrete wall pillar (~0.75 x 3.06 x 0.81 m, 52 tris)
+  assets/models/tree.glb          ~0.8k tris, 256px RGBA cutout, static tree (Tree 1)
+  assets/models/tree2.glb         ~1.1k tris, bark + cutout leaf cards, tree variant B (height 1.0)
+  assets/models/fern.glb          ~0.1k tris, cutout fern;  assets/models/fern2.glb small fern
+  assets/models/mushroom.glb      4 tris, cutout mushroom cluster
+
+  (The grass sprite at assets/textures/grass_tuft.webp is built separately by tools/build_grass.py.)
 
 Sources (not committed; kept in assets/models/src/):
-  assets/models/src/babi_ngepet_pig_asset.glb          (raw Meshy pig)
-  assets/models/src/villager_character_asset.glb       (raw Meshy villager)
-  assets/models/src/village_house_asset.glb            (raw Meshy house)
-  assets/models/src/tree_low_poly_lowpoly.glb          ("Tree low poly lowpoly" by 00amza, CC-BY-4.0, Sketchfab)
-  Universal Animation Library (Quaternius, CC0)     UAL1_Standard.glb
+  babi_ngepet_pig_asset.glb / villager_character_asset.glb / village_house_asset.glb   (Meshy, project)
+  tree_low_poly_lowpoly.glb        00amza, CC-BY-4.0, Sketchfab
+  wooden_log_cabin.glb             donnichols, CC-BY-4.0, Sketchfab
+  worn_shed_pbr_game-ready.glb     donnichols, CC-BY-4.0, Sketchfab
+  low_poly_vegetation_for_games.glb  denoises, CC-BY-4.0, Sketchfab
+  mobile_optimized_suzuki_pv_50.glb  Jorma Rysky, CC-BY-4.0, Sketchfab
+  Old_cloth_Line_game_asset.glb / Modular_fence_sections_of_wooden_planks.glb (supplied, no metadata)
+  wall_low_poly.glb                adventurer, CC-BY-4.0, Sketchfab (panel + pillars)
+  Universal Animation Library (Quaternius, CC0) UAL1_Standard.glb (only needed for villager clips):
     https://github.com/NafisRayan/Animate-Rigged-Humanoid-No-Blender
     -> "Universal Animation Library[Standard]/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb"
-    Only Idle_Loop, Walk_Loop and Jog_Fwd_Loop are retargeted (bone directions + torso deltas) onto the
-    villager skeleton; no mannequin mesh or other clips are included in the output.
 
 Usage:
-  blender -b --factory-startup --python tools/build_models.py -- --ual /path/to/UAL1_Standard.glb [--only all|both|villager|pig|house|tree]
+  blender -b --factory-startup --python tools/build_models.py -- [--ual /path/to/UAL1_Standard.glb]
+    [--only all|both|props|villager|pig|house|tree|cabin|shed|scooter|clothesline|fence|wall|vegetation]
 """
 import bpy
 import bmesh
@@ -58,6 +74,7 @@ def sstep(a, b, x):
 
 def reset_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    globals().get('_IMG_CACHE', {}).clear()
     sc = bpy.context.scene
     sc.render.fps = FPS
     sc.unit_settings.system = 'NONE'
@@ -1108,6 +1125,433 @@ def build_tree():
     return obj
 
 
+# ----------------------------------------------------------------------------------------------
+# Additional static assets (cabin, shed, scooter, clothesline, fences, vegetation pack)
+# ----------------------------------------------------------------------------------------------
+
+def bake_world(obj):
+    bpy.ops.object.select_all(action='DESELECT')
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    if obj.parent is not None:
+        try:
+            bpy.ops.object.parent_clear(type='CLEAR_KEEP_TRANSFORM')
+        except Exception:
+            pass
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+
+
+def decimate_obj(obj, ratio):
+    if ratio >= 0.999:
+        return
+    bpy.ops.object.select_all(action='DESELECT')
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    mod = obj.modifiers.new('dec', 'DECIMATE')
+    mod.decimate_type = 'COLLAPSE'
+    mod.ratio = ratio
+    mod.use_collapse_triangulate = True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+
+def join_objects(objs, name):
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+    if len(objs) > 1:
+        bpy.ops.object.join()
+    obj = bpy.context.view_layer.objects.active
+    obj.name = name
+    obj.data.name = name
+    return obj
+
+
+def center_and_ground(obj, height_norm=None, center_base=False, unit_scale=1.0):
+    """Center on origin, put base at z=0 (Blender Z-up -> glTF Y-up); optionally normalize height."""
+    me = obj.data
+    xs = [v.co.x for v in me.vertices]
+    ys = [v.co.y for v in me.vertices]
+    zs = [v.co.z for v in me.vertices]
+    minx, maxx = min(xs), max(xs)
+    miny, maxy = min(ys), max(ys)
+    minz, maxz = min(zs), max(zs)
+    s = unit_scale
+    if height_norm is not None:
+        s = unit_scale * height_norm / max(1e-6, (maxz - minz))
+    if center_base:
+        cut = minz + (maxz - minz) * 0.04
+        base = [v.co for v in me.vertices if v.co.z <= cut]
+        cx = sum(v.x for v in base) / len(base)
+        cy = sum(v.y for v in base) / len(base)
+    else:
+        cx = (minx + maxx) / 2
+        cy = (miny + maxy) / 2
+    M = Matrix.Translation(Vector((-cx * s, -cy * s, -minz * s))) @ Matrix.Scale(s, 4)
+    me.transform(M)
+    me.update()
+
+
+def _trace_image(bsdf, input_names, max_depth=5):
+    def rec(sock, d):
+        if d <= 0:
+            return None
+        for l in sock.links:
+            n = l.from_node
+            if n.type == 'TEX_IMAGE' and n.image:
+                return n.image
+            for inp in n.inputs:
+                r = rec(inp, d - 1)
+                if r is not None:
+                    return r
+        return None
+    for nm in input_names:
+        inp = bsdf.inputs.get(nm)
+        if inp is not None:
+            r = rec(inp, max_depth)
+            if r is not None:
+                return r
+    return None
+
+
+_IMG_CACHE = {}
+
+
+def _resize_image(img, max_size):
+    key = str(img.as_pointer()) + '|' + str(max_size)
+    if key in _IMG_CACHE:
+        return _IMG_CACHE[key]
+    try:
+        w, h = img.size
+        if max(w, h) > max_size:
+            f = max_size / max(w, h)
+            img.scale(max(1, int(round(w * f))), max(1, int(round(h * f))))
+        try:
+            img.pack()
+        except Exception:
+            pass
+    except Exception as e:
+        log('resize warn', e)
+    _IMG_CACHE[key] = img
+    return img
+
+
+def simplify_material(mat, tex_size=256, keep_normal=False, alpha='auto', roughness=0.85):
+    """Rebuild an imported PBR material as a compact Principled setup: basecolor (+ optional normal), metallic 0.
+    Returns True when the material is alpha-tested cutout (foliage etc.)."""
+    if not mat.use_nodes:
+        mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+    base_img = normal_img = None
+    if bsdf is not None:
+        normal_img = _trace_image(bsdf, ['Normal'])
+        base_img = _trace_image(bsdf, ['Base Color', 'Base color'])
+        if base_img is normal_img:
+            base_img = None
+    if base_img is None:
+        for n in nt.nodes:
+            if n.type == 'TEX_IMAGE' and n.image and n.image is not normal_img:
+                base_img = n.image
+                break
+    try:
+        orig_alpha = getattr(mat, 'blend_method', 'OPAQUE') in ('CLIP', 'BLEND', 'HASHED') or getattr(mat, 'surface_render_method', 'OPAQUE') == 'BLENDED'
+    except Exception:
+        orig_alpha = False
+    img_has_alpha = False
+    if base_img is not None:
+        try:
+            img_has_alpha = int(getattr(base_img, 'channels', 4)) == 4
+        except Exception:
+            img_has_alpha = True
+    if alpha == 'auto':
+        alpha = bool(orig_alpha and img_has_alpha)
+    ds = not mat.use_backface_culling
+    if base_img is not None:
+        _resize_image(base_img, tex_size)
+    if keep_normal and normal_img is not None:
+        _resize_image(normal_img, tex_size)
+    nt.nodes.clear()
+    out = nt.nodes.new('ShaderNodeOutputMaterial')
+    b = nt.nodes.new('ShaderNodeBsdfPrincipled')
+    nt.links.new(b.outputs['BSDF'], out.inputs['Surface'])
+    if base_img is not None:
+        tex = nt.nodes.new('ShaderNodeTexImage')
+        tex.image = base_img
+        tex.image.colorspace_settings.name = 'sRGB'
+        nt.links.new(tex.outputs['Color'], b.inputs['Base Color'])
+        if alpha:
+            nt.links.new(tex.outputs['Alpha'], b.inputs['Alpha'])
+    if keep_normal and normal_img is not None:
+        ntex = nt.nodes.new('ShaderNodeTexImage')
+        ntex.image = normal_img
+        ntex.image.colorspace_settings.name = 'Non-Color'
+        nmap = nt.nodes.new('ShaderNodeNormalMap')
+        nmap.inputs['Strength'].default_value = 0.8
+        nt.links.new(ntex.outputs['Color'], nmap.inputs['Color'])
+        nt.links.new(nmap.outputs['Normal'], b.inputs['Normal'])
+    b.inputs['Metallic'].default_value = 0.0
+    b.inputs['Roughness'].default_value = roughness
+    mat.use_backface_culling = not ds
+    for attr, val in (('surface_render_method', 'DITHERED'), ('blend_method', 'CLIP' if alpha else 'OPAQUE')):
+        try:
+            setattr(mat, attr, val)
+        except Exception:
+            pass
+    return bool(alpha)
+
+
+def make_glass_material(mat, rgba=(0.42, 0.56, 0.66, 1.0), alpha=0.45, roughness=0.12):
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new('ShaderNodeOutputMaterial')
+    b = nt.nodes.new('ShaderNodeBsdfPrincipled')
+    nt.links.new(b.outputs['BSDF'], out.inputs['Surface'])
+    b.inputs['Base Color'].default_value = rgba
+    b.inputs['Roughness'].default_value = roughness
+    b.inputs['Metallic'].default_value = 0.0
+    b.inputs['Alpha'].default_value = alpha
+    for attr, val in (('surface_render_method', 'BLENDED'), ('blend_method', 'BLEND')):
+        try:
+            setattr(mat, attr, val)
+        except Exception:
+            pass
+    mat.use_backface_culling = False
+
+
+def patch_glb_materials(path, mask_names=None, blend_names=None, cutoff=0.4, force_mask=False, blend_alpha=0.45):
+    """Post-process the exported GLB JSON: alphaMode MASK/BLEND for the requested material names; strip KHR extensions."""
+    import struct as _struct
+    import json as _json
+    b = open(path, 'rb').read()
+    jl = _struct.unpack_from('<I', b, 12)[0]
+    j = _json.loads(b[20:20 + jl].decode('utf-8'))
+    bin_chunk = b[20 + jl + 8:]
+    masks = [s.lower() for s in (mask_names or [])]
+    blends = [s.lower() for s in (blend_names or [])]
+    for m in j.get('materials', []):
+        nm = (m.get('name') or '').lower()
+        pbr = m.setdefault('pbrMetallicRoughness', {})
+        m.pop('extensions', None)
+        if force_mask or any(s and s in nm for s in masks):
+            m['alphaMode'] = 'MASK'
+            m['alphaCutoff'] = cutoff
+            m['doubleSided'] = True
+            pbr['baseColorFactor'] = [1.0, 1.0, 1.0, 1.0]
+            pbr['metallicFactor'] = 0.0
+        elif any(s and s in nm for s in blends):
+            m['alphaMode'] = 'BLEND'
+            bcf = pbr.get('baseColorFactor') or [1.0, 1.0, 1.0, 1.0]
+            if len(bcf) < 4:
+                bcf = [bcf[0], bcf[1], bcf[2], 1.0]
+            if bcf[3] >= 0.99:
+                bcf[3] = blend_alpha
+            pbr['baseColorFactor'] = bcf
+            m['doubleSided'] = False
+        else:
+            m['alphaMode'] = 'OPAQUE'
+    js = _json.dumps(j, separators=(',', ':')).encode('utf-8')
+    js += b' ' * ((4 - len(js) % 4) % 4)
+    bin_pad = b'\x00' * ((4 - len(bin_chunk) % 4) % 4)
+    total = 12 + 8 + len(js) + 8 + len(bin_chunk) + len(bin_pad)
+    out = bytearray()
+    out += _struct.pack('<III', 0x46546C67, 2, total)
+    out += _struct.pack('<II', len(js), 0x4E4F534A) + js
+    out += _struct.pack('<II', len(bin_chunk) + len(bin_pad), 0x004E4942) + bin_chunk + bin_pad
+    open(path, 'wb').write(bytes(out))
+
+
+def load_baked_meshes(name):
+    objs = import_glb(source_path(name))
+    meshes = [o for o in objs if o.type == 'MESH']
+    for o in meshes:
+        bake_world(o)
+    return meshes
+
+
+def build_cabin():
+    log('=== build cabin ===')
+    reset_scene()
+    meshes = load_baked_meshes('wooden_log_cabin.glb')
+    mats = {}
+    for o in meshes:
+        for m in o.data.materials:
+            if m and m.name not in mats:
+                if 'glass' in m.name.lower():
+                    make_glass_material(m, alpha=0.5)
+                    mats[m.name] = 'blend'
+                else:
+                    has_a = simplify_material(m, tex_size=256, keep_normal=False, alpha=False, roughness=0.85)
+                    mats[m.name] = 'mask' if has_a else 'opaque'
+        decimate_obj(o, 0.32 if 'Elements' in o.name else 0.58)
+    obj = join_objects(meshes, 'LogCabin')
+    center_and_ground(obj, unit_scale=0.01)
+    log('cabin verts', len(obj.data.vertices), 'tris', sum(len(p.vertices) - 2 for p in obj.data.polygons), 'mats', mats)
+    out = os.path.join(MODELS, 'cabin.glb')
+    export_static_glb(obj, out, quality=75)
+    patch_glb_materials(out, mask_names=[k for k, v in mats.items() if v == 'mask'], blend_names=[k for k, v in mats.items() if v == 'blend'])
+
+
+def build_shed():
+    log('=== build shed ===')
+    reset_scene()
+    meshes = load_baked_meshes('worn_shed_pbr_game-ready.glb')
+    mats = {}
+    for o in meshes:
+        for m in o.data.materials:
+            if m and m.name not in mats:
+                if 'glass' in m.name.lower():
+                    make_glass_material(m, alpha=0.35)
+                    mats[m.name] = 'blend'
+                else:
+                    has_a = simplify_material(m, tex_size=256, keep_normal=False, alpha=False, roughness=0.85)
+                    mats[m.name] = 'mask' if has_a else 'opaque'
+    obj = join_objects(meshes, 'WornShed')
+    center_and_ground(obj, unit_scale=0.01)
+    log('shed verts', len(obj.data.vertices), 'tris', sum(len(p.vertices) - 2 for p in obj.data.polygons), 'mats', mats)
+    out = os.path.join(MODELS, 'shed.glb')
+    export_static_glb(obj, out, quality=75)
+    patch_glb_materials(out, mask_names=[k for k, v in mats.items() if v == 'mask'], blend_names=[k for k, v in mats.items() if v == 'blend'])
+
+
+def build_scooter():
+    log('=== build scooter ===')
+    reset_scene()
+    meshes = load_baked_meshes('mobile_optimized_suzuki_pv_50.glb')
+    obj = max(meshes, key=lambda o: len(o.data.vertices))
+    for m in obj.data.materials:
+        simplify_material(m, tex_size=512, keep_normal=True, alpha=False, roughness=0.55)
+    center_and_ground(obj)
+    log('scooter verts', len(obj.data.vertices), 'tris', sum(len(p.vertices) - 2 for p in obj.data.polygons))
+    out = os.path.join(MODELS, 'scooter.glb')
+    export_static_glb(obj, out, quality=78)
+    patch_glb_materials(out)
+
+
+def build_clothesline():
+    log('=== build clothesline ===')
+    reset_scene()
+    meshes = load_baked_meshes('Old_cloth_Line_game_asset.glb')
+    obj = max(meshes, key=lambda o: len(o.data.vertices))
+    for m in obj.data.materials:
+        simplify_material(m, tex_size=512, keep_normal=False, alpha=False, roughness=0.75)
+    decimate_obj(obj, 0.6)
+    center_and_ground(obj, height_norm=1.9)
+    log('clothesline verts', len(obj.data.vertices), 'tris', sum(len(p.vertices) - 2 for p in obj.data.polygons))
+    out = os.path.join(MODELS, 'clothesline.glb')
+    export_static_glb(obj, out, quality=75)
+    patch_glb_materials(out)
+
+
+def build_fence():
+    log('=== build fence ===')
+    # Raw sections are quite low (0.95 m and 0.58 m). Scale them up to proper village yard fences:
+    # fence.glb -> ~2.28 m long x 1.62 m tall; fence_long.glb -> ~2.27 m long x 1.25 m tall.
+    # (Blender axes: x thickness, y length, z height.)
+    variants = [
+        ('SM_Old_Wooden_Planks_4_LOD0', 'fence.glb', (1.5, 1.45, 1.65)),
+        ('SM_Old_Wooden_Planks_2_LOD0', 'fence_long.glb', (1.5, 0.85, 2.15)),
+    ]
+    for key, out_name, sc in variants:
+        reset_scene()
+        meshes = load_baked_meshes('Modular_fence_sections_of_wooden_planks.glb')
+        obj = next((o for o in meshes if key in o.name), None)
+        if obj is None:
+            log('WARN fence section not found:', key, [o.name for o in meshes])
+            continue
+        for m in obj.data.materials:
+            simplify_material(m, tex_size=512, keep_normal=False, alpha=False, roughness=0.85)
+        me = obj.data
+        me.transform(Matrix(((sc[0], 0, 0, 0), (0, sc[1], 0, 0), (0, 0, sc[2], 0), (0, 0, 0, 1))))
+        me.update()
+        decimate_obj(obj, 0.8)
+        center_and_ground(obj)
+        xs = [v.co.x for v in me.vertices]; ys = [v.co.y for v in me.vertices]; zs = [v.co.z for v in me.vertices]
+        log(out_name, 'verts', len(me.vertices), 'tris', sum(len(p.vertices) - 2 for p in me.polygons),
+            'size', [round(max(ys) - min(ys), 2), round(max(zs) - min(zs), 2)],
+            'thick', round(max(xs) - min(xs), 2))
+        out = os.path.join(MODELS, out_name)
+        export_static_glb(obj, out, quality=75)
+        patch_glb_materials(out)
+
+
+def build_wall():
+    log('=== build wall ===')
+    # wall_low_poly.glb has 3 loose pieces: concrete panel (x -250..250), pillar A (x 337..412), pillar B (x 506..562).
+    # Export panel -> wall.glb (5.0 x 3.075 x 0.417 m) and pillar A -> wall_pillar.glb (0.75 x 3.065 x 0.81 m).
+    variants = [('wall.glb', -300, 300), ('wall_pillar.glb', 300, 450)]
+    for out_name, xlo, xhi in variants:
+        reset_scene()
+        objs = import_glb(source_path('wall_low_poly.glb'))
+        meshes = [o for o in objs if o.type == 'MESH']
+        obj = max(meshes, key=lambda o: len(o.data.vertices))
+        bake_world(obj)
+        bpy.ops.object.select_all(action='DESELECT')
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.mesh.separate(type='LOOSE')
+        bpy.ops.object.mode_set(mode='OBJECT')
+        parts = [o for o in bpy.context.scene.objects if o.type == 'MESH']
+        chosen = []
+        for o in parts:
+            xs = [v.co.x for v in o.data.vertices]
+            cx = (min(xs) + max(xs)) / 2
+            if xlo <= cx <= xhi:
+                chosen.append(o)
+        log(out_name, 'parts', len(chosen), [o.name for o in chosen])
+        if not chosen:
+            continue
+        for m in chosen[0].data.materials:
+            simplify_material(m, tex_size=512, keep_normal=True, alpha=False, roughness=0.9)
+        obj = join_objects(chosen, out_name.replace('.glb', ''))
+        center_and_ground(obj, unit_scale=0.01)
+        me = obj.data
+        xs = [v.co.x for v in me.vertices]
+        ys = [v.co.y for v in me.vertices]
+        zs = [v.co.z for v in me.vertices]
+        log(out_name, 'verts', len(me.vertices), 'tris', sum(len(p.vertices) - 2 for p in me.polygons),
+            'size', [round(max(xs) - min(xs), 2), round(max(ys) - min(ys), 2), round(max(zs) - min(zs), 2)])
+        out = os.path.join(MODELS, out_name)
+        export_static_glb(obj, out, quality=78)
+        patch_glb_materials(out)
+
+
+def build_vegetation():
+    log('=== build vegetation ===')
+    specs = [
+        ('1', 'tree2.glb', dict(kind='tree', tex=512)),
+        ('3', 'fern.glb', dict(kind='prop', tex=512)),
+        ('4', 'fern2.glb', dict(kind='prop', tex=512)),
+        ('13', 'mushroom.glb', dict(kind='prop', tex=256)),
+    ]
+    for prefix, out_name, opt in specs:
+        reset_scene()
+        meshes = load_baked_meshes('low_poly_vegetation_for_games.glb')
+        parts = [o for o in meshes if o.name.split('_')[0] == prefix]
+        log('veg', prefix, '->', out_name, 'parts', [o.name for o in parts])
+        if not parts:
+            continue
+        mats = {}
+        for o in parts:
+            for m in o.data.materials:
+                if m and m.name not in mats:
+                    a_arg = False if (opt['kind'] == 'tree' and 'bark' in m.name.lower()) else 'auto'
+                    has_a = simplify_material(m, tex_size=opt.get('tex', 256), keep_normal=False, alpha=a_arg, roughness=0.8)
+                    mats[m.name] = 'mask' if has_a else 'opaque'
+        obj = join_objects(parts, out_name.replace('.glb', ''))
+        if opt['kind'] == 'tree':
+            center_and_ground(obj, height_norm=1.0, center_base=True)
+        else:
+            center_and_ground(obj)
+        log(out_name, 'verts', len(obj.data.vertices), 'tris', sum(len(p.vertices) - 2 for p in obj.data.polygons), 'mats', mats)
+        out = os.path.join(MODELS, out_name)
+        export_static_glb(obj, out, quality=80 if opt['kind'] != 'tree' else 78)
+        patch_glb_materials(out, mask_names=[k for k, v in mats.items() if v == 'mask'])
+
+
 def main():
     argv = sys.argv
     if '--' in argv:
@@ -1116,7 +1560,7 @@ def main():
         argv = []
     ap = argparse.ArgumentParser()
     ap.add_argument('--ual', default=os.path.join(os.environ.get('TEMP', ''), 'opencode', 'UAL1_Standard.glb'))
-    ap.add_argument('--only', default='all', choices=['all', 'both', 'house', 'tree', 'villager', 'pig'])
+    ap.add_argument('--only', default='all', choices=['all', 'both', 'props', 'house', 'tree', 'cabin', 'shed', 'scooter', 'clothesline', 'fence', 'wall', 'vegetation', 'villager', 'pig'])
     args = ap.parse_args(argv)
     if args.only in ('all', 'both', 'villager'):
         build_villager(args.ual)
@@ -1126,6 +1570,20 @@ def main():
         build_house()
     if args.only in ('all', 'tree'):
         build_tree()
+    if args.only in ('all', 'props', 'cabin'):
+        build_cabin()
+    if args.only in ('all', 'props', 'shed'):
+        build_shed()
+    if args.only in ('all', 'props', 'scooter'):
+        build_scooter()
+    if args.only in ('all', 'props', 'clothesline'):
+        build_clothesline()
+    if args.only in ('all', 'props', 'fence'):
+        build_fence()
+    if args.only in ('all', 'props', 'wall'):
+        build_wall()
+    if args.only in ('all', 'props', 'vegetation'):
+        build_vegetation()
     log('DONE')
 
 
